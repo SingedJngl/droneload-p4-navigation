@@ -1,0 +1,229 @@
+<?xml version="1.0" ?>
+<!--
+  Monde minimal : terrain plat + zone ArUco + zone drone au centre.
+  Repere : X avant (rouge), Y gauche (vert), Z haut.
+    - Terrain      : 40 x 40 m, centre en (0, 0)
+    - Zone drone   : disque diametre  2 m au centre (0, 0)
+    - Zone ArUco   : dalle 2 x 2 m en (8, 0), marqueur DICT_4X4_50 id 0
+                     (marqueur de 1.33 m + bordure blanche de 0.33 m)
+  La texture est cherchee relativement a ce fichier : textures/aruco_4x4_50_id0.png
+-->
+<sdf version="1.9">
+  <world name="droneload_aruco">
+
+    <!-- Physique -->
+    <physics name="1ms" type="ignore">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- Systemes Gazebo Sim -->
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>5.5645e-06 2.28758e-05 -4.23884e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+
+    <!-- Position GPS (utile pour ArduPilot / NavSat) -->
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <latitude_deg>-35.363262</latitude_deg>
+      <longitude_deg>149.165237</longitude_deg>
+      <elevation>584</elevation>
+      <heading_deg>0</heading_deg>
+    </spherical_coordinates>
+
+    <scene>
+      <ambient>0.6 0.6 0.6 1</ambient>
+      <background>0.6 0.75 0.9 1</background>
+      <shadows>true</shadows>
+    </scene>
+
+    <!-- Soleil -->
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 20 0 0 0</pose>
+      <diffuse>1 1 1 1</diffuse>
+      <specular>0.3 0.3 0.3 1</specular>
+      <direction>-0.5 0.2 -0.9</direction>
+    </light>
+
+    <!-- ================= TERRAIN ================= -->
+    <model name="terrain">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry><box><size>40 40 0.1</size></box></geometry>
+          <surface>
+            <friction><ode><mu>1.0</mu><mu2>1.0</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry><box><size>40 40 0.1</size></box></geometry>
+          <material>
+            <ambient>0.35 0.5 0.3 1</ambient>
+            <diffuse>0.35 0.5 0.3 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============ ZONE DRONE (centre) ============ -->
+    <model name="drone_zone">
+      <static>true</static>
+      <pose>0 0 0 0 0 0</pose>
+      <link name="link">
+        <!-- disque exterieur orange -->
+        <visual name="outer">
+          <pose>0 0 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>1.0</radius><length>0.006</length></cylinder></geometry>
+          <material>
+            <ambient>1 0.5 0 1</ambient>
+            <diffuse>1 0.5 0 1</diffuse>
+          </material>
+        </visual>
+        <!-- disque interieur blanc -->
+        <visual name="inner">
+          <pose>0 0 0.007 0 0 0</pose>
+          <geometry><cylinder><radius>0.8</radius><length>0.006</length></cylinder></geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+          </material>
+        </visual>
+        <!-- barre du "H" -->
+        <visual name="h_bar">
+          <pose>0 0 0.011 0 0 0</pose>
+          <geometry><box><size>0.6 0.1 0.006</size></box></geometry>
+          <material>
+            <ambient>1 0.5 0 1</ambient>
+            <diffuse>1 0.5 0 1</diffuse>
+          </material>
+        </visual>
+        <visual name="h_left">
+          <pose>0 0.3 0.011 0 0 0</pose>
+          <geometry><box><size>0.1 0.7 0.006</size></box></geometry>
+          <material>
+            <ambient>1 0.5 0 1</ambient>
+            <diffuse>1 0.5 0 1</diffuse>
+          </material>
+        </visual>
+        <visual name="h_right">
+          <pose>0 -0.3 0.011 0 0 0</pose>
+          <geometry><box><size>0.1 0.7 0.006</size></box></geometry>
+          <material>
+            <ambient>1 0.5 0 1</ambient>
+            <diffuse>1 0.5 0 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============ ZONE ARUCO ============ -->
+    <model name="aruco_zone">
+      <static>true</static>
+      <pose>8 0 0 0 0 0</pose>
+      <link name="link">
+        <visual name="marker">
+          <pose>0 0 0.005 0 0 0</pose>
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>2 2</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0 0 0 1</specular>
+            <pbr>
+              <metal>
+                <albedo_map>textures/aruco_4x4_50_id0.png</albedo_map>
+                <metalness>0.0</metalness>
+                <roughness>1.0</roughness>
+              </metal>
+            </pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============ DRONE (identique a droneload_2027) ============ -->
+    <model name="drone">
+      <pose degrees="true">0 0 0.195 0 0 0</pose>
+      <include><uri>model://iris_with_ardupilot</uri></include>
+
+      <!-- Support : porte les cameras et retient l'objet a deposer. -->
+      <link name="support">
+        <pose>0.1 0.0 -0.07 0 0 0</pose>
+        <inertial><mass>0.02</mass>
+          <inertia><ixx>1e-5</ixx><iyy>1e-5</iyy><izz>1e-5</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <visual name="visuel"><pose>0 0 0.01 0 0 0</pose><cast_shadows>0</cast_shadows><geometry><box><size>0.0300 0.0300 0.0200</size></box></geometry><material><ambient>0.45 0.45 0.5 1.0</ambient><diffuse>0.45 0.45 0.5 1.0</diffuse><specular>0.05 0.05 0.05 1</specular></material></visual>
+
+        <sensor name="camera" type="camera">
+          <pose>0 0 0 0 1.5708 0</pose>
+          <topic>/camera/image</topic>
+          <update_rate>15</update_rate>
+          <always_on>1</always_on>
+          <camera>
+            <horizontal_fov>1.7802</horizontal_fov>
+            <image><width>1536</width><height>864</height></image>
+            <clip><near>0.02</near><far>50</far></clip>
+          </camera>
+        </sensor>
+        <sensor name="camera_avant" type="camera">
+          <pose>0.1 0.0 0.07 0 0 0</pose>
+          <topic>/camera_avant/image</topic>
+          <update_rate>15</update_rate>
+          <always_on>1</always_on>
+          <camera>
+            <horizontal_fov>1.7802</horizontal_fov>
+            <image><width>1536</width><height>864</height></image>
+            <clip><near>0.02</near><far>50</far></clip>
+          </camera>
+        </sensor>
+      </link>
+      <joint name="support_fixe" type="fixed">
+        <parent>iris_with_ardupilot::iris_with_standoffs::base_link</parent>
+        <child>support</child>
+      </joint>
+
+      <!-- Largage : publier un gz.msgs.Empty sur /largage detache l'objet. -->
+      <plugin filename="gz-sim-detachable-joint-system" name="gz::sim::systems::DetachableJoint">
+        <parent_link>support</parent_link>
+        <child_model>objet</child_model>
+        <child_link>corps</child_link>
+        <detach_topic>/largage</detach_topic>
+      </plugin>
+    </model>
+
+    <!-- Objet a larguer, retenu sous le drone -->
+    <model name="objet">
+      <pose>0 0 0.085 0 0 0</pose>
+      <link name="corps">
+        <inertial><mass>0.05</mass>
+          <inertia><ixx>1.576e-05</ixx><iyy>1.576e-05</iyy><izz>2.403e-05</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+        </inertial>
+        <visual name="visuel">
+          <geometry><cylinder><radius>0.031</radius><length>0.03</length></cylinder></geometry>
+          <material><ambient>0.95 0.45 0.05 1.0</ambient><diffuse>0.95 0.45 0.05 1.0</diffuse><specular>0.05 0.05 0.05 1</specular></material>
+        </visual>
+        <collision name="collision">
+          <geometry><cylinder><radius>0.031</radius><length>0.03</length></cylinder></geometry>
+        </collision>
+      </link>
+    </model>
+
+  </world>
+</sdf>
