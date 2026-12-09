@@ -143,3 +143,20 @@ def test_verifier_distance(dossier, capsys):
     texte = capsys.readouterr().out
     mesure = float(texte.split("distance ")[1].split(" m")[0])
     assert abs(mesure - np.linalg.norm(centre)) < 0.01 * np.linalg.norm(centre)
+
+
+def test_capture_damier_sous_la_camera_a_1m(tmp_path, monkeypatch):
+    """Régression du 09/12 : damier à plat sous la caméra à 1 m, « damier non vu » sur le Pi.
+    La capture doit enregistrer chaque position tenue immobile."""
+    tex, ppm, dec = texture_damier()
+    centre = np.array([(COLS - 1) * COTE / 2, (LIGS - 1) * COTE / 2, 0])
+    images = []
+    for decalage in ((0.0, 0.0), (0.35, 0.0), (-0.35, 0.15)):
+        r = np.array([0.05, 0.03, 0.2])
+        t = np.array([decalage[0], decalage[1], 1.0]) - cv2.Rodrigues(r)[0] @ centre
+        img = cv2.cvtColor(rendre(r, t, tex, ppm, dec), cv2.COLOR_GRAY2BGR)
+        images += [img, img]                         # deux images identiques = damier immobile
+    monkeypatch.setattr(cc, "ouvrir_camera", lambda *a, **k: (iter(images), {"source": "test"}))
+    cc.main(["capturer", "--dossier", str(tmp_path), "--nombre", "3", "--cote", str(COTE)])
+    assert len(list(tmp_path.glob("vue_*.png"))) == 3
+    assert (tmp_path / "apercu.jpg").exists()

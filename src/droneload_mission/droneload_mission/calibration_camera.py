@@ -118,6 +118,24 @@ def detecter_damier(gris, motif):
     return coins.reshape(-1, 2).astype(np.float64)
 
 
+def vu_rapide(gris, motif):
+    """Le damier est-il dans l'image ? Test sans précision sous-pixel, sur image réduite."""
+    if hasattr(cv2, "findChessboardCornersSB"):
+        ok, _ = cv2.findChessboardCornersSB(gris, motif, flags=cv2.CALIB_CB_NORMALIZE_IMAGE)
+        if ok:
+            return True
+    ok, _ = cv2.findChessboardCorners(
+        gris, motif, flags=cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE)
+    return bool(ok)
+
+
+def motifs_voisins(motif):
+    """Erreurs de comptage courantes : cases au lieu de coins, colonnes et lignes inversées."""
+    c, l = motif
+    return [m for m in [(c - 1, l - 1), (c + 1, l + 1), (l, c), (c - 1, l), (c, l - 1)]
+            if m != motif and min(m) >= 3]
+
+
 def descripteur_vue(coins, motif, largeur, hauteur):
     """Position, taille et inclinaison du damier dans l'image, chacune ramenée vers [0, 1].
     Sert à n'enregistrer que des vues différentes les unes des autres."""
@@ -339,15 +357,31 @@ def cmd_capturer(a):
     n = len(existantes)
     affichage = a.apercu and (os.environ.get("DISPLAY") or sys.platform == "win32")
     precedents, t_message = None, 0.0
+    t_vu = t_autres = time.monotonic()
+    t_apercu = 0.0
     print(f"{n} vues déjà présentes. Objectif : {a.nombre}. Ctrl+C pour arrêter.")
     try:
         for image in images:
             gris = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            # Test rapide à demi-résolution avant la détection précise, pour garder la cadence.
-            petit = cv2.resize(gris, None, fx=0.5, fy=0.5)
-            vu, _ = cv2.findChessboardCorners(petit, motif, flags=cv2.CALIB_CB_FAST_CHECK)
+            # Recherche à demi-résolution (≈ 40 ms), puis coins précis en pleine résolution.
+            # Pas de CALIB_CB_FAST_CHECK : il rejetait des damiers bien visibles à 1 m.
+            petit = cv2.resize(gris, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            vu = vu_rapide(petit, motif)
             coins = detecter_damier(gris, motif) if vu else None
             etat = "damier non vu"
+            if coins is None:
+                if time.monotonic() - t_vu > 3.0 and time.monotonic() - t_autres > 3.0:
+                    t_autres = time.monotonic()
+                    for autre in motifs_voisins(motif):
+                        if vu_rapide(petit, autre):
+                            print(f"\n  Un damier de {autre[0]}×{autre[1]} coins intérieurs est visible : "
+                                  f"relancer avec --colonnes {autre[0]} --lignes {autre[1]}.")
+                            break
+            else:
+                t_vu = time.monotonic()
+            if time.monotonic() - t_apercu > 2.0:
+                t_apercu = time.monotonic()
+                cv2.imwrite(str(dossier / "apercu.jpg"), petit)
             if coins is not None:
                 immobile = (precedents is not None
                             and np.max(np.linalg.norm(coins - precedents, axis=1)) < a.seuil_immobile)
@@ -395,7 +429,8 @@ def cmd_calibrer(a):
     dossier = pathlib.Path(a.dossier).expanduser()
     motif = (a.colonnes, a.lignes)
     objp = points_damier(a.colonnes, a.lignes, a.cote)
-    fichiers = sorted(glob.glob(str(dossier / "*.png")) + glob.glob(str(dossier / "*.jpg")))
+    fichiers = sorted(f for f in glob.glob(str(dossier / "*.png")) + glob.glob(str(dossier / "*.jpg"))
+                      if not os.path.basename(f).startswith(("apercu", "calibration")))
     if not fichiers:
         sys.exit(f"Aucune image dans {dossier}")
     noms, liste_coins, taille = [], [], None
