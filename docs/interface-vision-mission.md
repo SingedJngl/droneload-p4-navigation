@@ -2,13 +2,22 @@
 
 Ce fichier fixe ce que le nœud de vision (P3) publie et ce que le nœud de mission (P4) attend. Il se modifie par pull request relue par les deux pôles, avant de toucher au code.
 
-Version 2, du 09/12/2026. Elle précise la version 1 : repère, sens de z et fréquence. Elle ne change ni le nom ni le type du topic.
+Version 3, du 09/12/2026 après-midi. Elle ajoute un topic par identifiant d'ArUco, parce que la mission 2 vise deux marqueurs (largage sur l'ArUco 1, posé sur l'ArUco 0) et doit savoir lequel elle voit. `/vision/cible` reste inchangé pour les nœuds qui l'utilisent déjà.
 
-## Topic
+Version 2 : repère, sens de z et fréquence.
+
+## Topics
+
+| Topic | Contenu |
+|---|---|
+| `/vision/cible_<id>` (ex. `/vision/cible_0`, `/vision/cible_1`) | écart vers l'ArUco `<id>`, publié à chaque image où il est vu |
+| `/vision/cible` | écart vers l'ArUco accepté le plus proche du centre de l'image (version 2, inchangé) |
+
+Les deux ont le même format :
 
 | Champ | Valeur |
 |---|---|
-| Nom | `/vision/cible` |
+| Nom | `/vision/cible_<id>` ou `/vision/cible` |
 | Type | `geometry_msgs/msg/PointStamped` |
 | Contenu | écart cible − centre du drone, en mètres |
 | Repère (`header.frame_id`) | `base_link` : x vers l'avant du drone, y vers la gauche, z vers le haut (FLU) |
@@ -22,7 +31,8 @@ Version 2, du 09/12/2026. Elle précise la version 1 : repère, sens de z et fr�
 - L'écart est en mètres, converti par la vision à partir de la hauteur mesurée (télémètre, ou taille de l'ArUco en secours). `/mission` ne reçoit jamais de pixels.
 - L'écart n'est **pas** corrigé du roulis et du tangage. Raison : en méthode A, ArduPilot fait lui-même cette correction avec l'attitude au moment de la mesure ; la corriger aussi dans la vision la compterait deux fois. En méthode B, `/mission` la fait avec l'attitude datée de la capture.
 - La position de la caméra par rapport au centre du drone est incluse dans l'écart. Elle est écrite une seule fois, dans `config/mission.yaml` (`position_camera`), et lue par les deux nœuds.
-- Seuls les ids attendus sont publiés (`ids_acceptes`, ArUco 0 pour la démonstration). Quand plusieurs sont vus, la vision publie le plus proche du centre de l'image.
+- Seuls les ids attendus sont publiés (`ids_acceptes` : 0 et 1 pour les démonstrations). Sur `/vision/cible`, quand plusieurs sont vus, la vision publie le plus proche du centre de l'image. Sur `/vision/cible_<id>`, chacun est publié sur son topic.
+- La règle des 0,5 s sans message vaut topic par topic : l'ArUco 1 peut être perdu pendant que l'ArUco 0 est vu.
 
 ## Topics d'affichage (hors contrat)
 
@@ -31,5 +41,5 @@ Version 2, du 09/12/2026. Elle précise la version 1 : repère, sens de z et fr�
 
 ## À fixer
 
-- Identité de la cible (images A3 du concours) : le règlement 2027 impose de distinguer plusieurs cibles et des leurres, ce que `PointStamped` seul ne porte pas.
+- Identité des images A3 du concours (cibles et leurres) : le topic par identifiant marche pour les ArUco, pas encore pour les images.
 - Indice de confiance de la détection.
