@@ -36,6 +36,8 @@ TAILLE_CAPTEUR = (2304, 1296)     # IMX708 binning 2×2 sur tout le capteur. Le 
 #                                   natif est recadré au centre (2/3 du champ) : à éviter.
 POSITION_LENTILLE = 0.8           # dioptries (1/m) : mise au point fixe vers 1,25 m, net de ~0,6 m à l'infini
 MODELES = ("plumb_bob", "rational_polynomial", "equidistant")
+FOCALE_FICHE_PX = 2.75e-3 / 1.4e-6 / 4608   # fx attendu par pixel de largeur, plein champ (≈ 0,426)
+INCLINAISON_MIN_DEG = 20.0                  # une vue « inclinée » au sens de la calibration
 CRITERE_ITER = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-12)
 
 
@@ -236,6 +238,15 @@ def pose(objp, coins, K, D, modele, methode=cv2.SOLVEPNP_ITERATIVE):
     return ok, rvec, tvec
 
 
+def inclinaison_deg(objp, coins, K, D, modele):
+    """Angle entre le plan du damier et le plan de l'image (0° = damier face à la caméra)."""
+    ok, rvec, _ = pose(objp, coins, K, D, modele)
+    if not ok:
+        return float("nan")
+    R = cv2.Rodrigues(rvec)[0]
+    return math.degrees(math.acos(min(1.0, abs(R[2, 2]))))
+
+
 def calibrer_modele(objp, liste_coins, taille, modele, seuil_rejet=3.0, vues_min=10):
     """Calibration avec rejet itératif des vues aberrantes (flou, coins mal détectés)."""
     garde = list(range(len(liste_coins)))
@@ -347,6 +358,11 @@ def cmd_capturer(a):
     if info.get("scaler_crop") and info["scaler_crop"][2] < 4000:
         print("ATTENTION : ScalerCrop recadré, le champ n'est pas complet.")
 
+    # Focale nominale de la fiche, pour estimer l'inclinaison du damier pendant la capture.
+    K_fiche = np.array([[FOCALE_FICHE_PX * a.largeur, 0, a.largeur / 2],
+                        [0, FOCALE_FICHE_PX * a.largeur, a.hauteur / 2], [0, 0, 1]])
+    objp = points_damier(a.colonnes, a.lignes, a.cote)
+    incline = lambda c: inclinaison_deg(objp, c, K_fiche, np.zeros(5), "plumb_bob") >= INCLINAISON_MIN_DEG
     existantes = sorted(dossier.glob("vue_*.png"))
     descripteurs, tous_coins = [], []
     for f in existantes:                                   # reprise d'une capture interrompue
@@ -355,6 +371,7 @@ def cmd_capturer(a):
             descripteurs.append(descripteur_vue(c, motif, a.largeur, a.hauteur))
             tous_coins.append(c)
     n = len(existantes)
+    n_inclinees = sum(incline(c) for c in tous_coins)
     affichage = a.apercu and (os.environ.get("DISPLAY") or sys.platform == "win32")
     precedents, t_message = None, 0.0
     t_vu = t_autres = time.monotonic()
@@ -398,10 +415,15 @@ def cmd_capturer(a):
                     descripteurs.append(desc)
                     tous_coins.append(coins)
                     n += 1
+                    n_inclinees += incline(coins)
                     grille = couverture(tous_coins, a.largeur, a.hauteur)
-                    print(f"\n[{n}/{a.nombre}] {nom.name} enregistrée. Couverture de l'image "
+                    print(f"\n[{n}/{a.nombre}] {nom.name} enregistrée, dont {n_inclinees}/{a.inclinees} "
+                          f"inclinées de plus de {INCLINAISON_MIN_DEG:.0f}°. Couverture de l'image "
                           f"{grille.mean() * 100:.0f} % :\n{texte_couverture(grille)}")
-                    if n >= a.nombre:
+                    if n_inclinees < a.inclinees and n >= a.nombre // 2:
+                        print("  Il manque des vues inclinées : pencher le damier de 20 à 45° vers "
+                              "la gauche, la droite, le haut, le bas. Un damier posé à plat ne suffit pas.")
+                    if n >= a.nombre and n_inclinees >= a.inclinees:
                         break
                 precedents = coins
             else:
@@ -505,6 +527,32 @@ def cmd_calibrer(a):
         "comparaison": {r["modele"]: round(r["cv"], 4) for r in resultats},
         "capture": capture,
     }
+    # Contrôles de conditionnement : l'erreur de reprojection ne les voit pas. Avec des vues
+    # toutes face à la caméra, focale et distance se compensent : l'erreur reste faible et la
+    # focale peut être fausse de 20 % ou plus.
+    gardes = [liste_coins[i] for i in choix["garde"]]
+    inclinaisons = np.array([inclinaison_deg(objp, c, choix["K"], choix["D"], choix["modele"])
+                             for c in gardes])
+    n_incl = int(np.sum(inclinaisons >= INCLINAISON_MIN_DEG))
+    fx_fiche = FOCALE_FICHE_PX * largeur
+    ecart_fx = choix["K"][0, 0] / fx_fiche - 1
+    print(f"Vues inclinées de plus de {INCLINAISON_MIN_DEG:.0f}° : {n_incl}/{len(gardes)} "
+          f"(inclinaison max {np.nanmax(inclinaisons):.0f}°).")
+    print(f"fx = {choix['K'][0, 0]:.1f} px, fiche ≈ {fx_fiche:.0f} px en plein champ ({ecart_fx * 100:+.0f} %).")
+    problemes = []
+    if n_incl < 5:
+        problemes.append(f"seulement {n_incl} vues inclinées de plus de {INCLINAISON_MIN_DEG:.0f}° : la focale "
+                         "n'est pas déterminée. Recapturer en penchant le damier de 20 à 45°.")
+    if abs(ecart_fx) > 0.10:
+        problemes.append(f"fx s'écarte de {ecart_fx * 100:+.0f} % de la fiche : mode capteur recadré, "
+                         "vues mal conditionnées ou mauvais nombre de coins.")
+    extra["vues_inclinees"] = n_incl
+    extra["ecart_fx_fiche"] = round(ecart_fx, 4)
+    for pb in problemes:
+        print("ERREUR : " + pb)
+    if problemes and not a.forcer:
+        sys.exit("Calibration NON écrite. Corriger la capture, ou relancer avec --forcer pour l'écrire quand même.")
+
     sortie = pathlib.Path(a.sortie).expanduser() if a.sortie else dossier / "calibration.yaml"
     ecrire_yaml(sortie, choix, largeur, hauteur, extra)
     print(f"Écrit : {sortie}")
@@ -594,6 +642,8 @@ def main(argv=None):
     camera(c)
     c.add_argument("--dossier", required=True)
     c.add_argument("--nombre", type=int, default=40)
+    c.add_argument("--inclinees", type=int, default=15,
+                   help="vues inclinées de plus de 20° exigées avant l'arrêt (défaut 15)")
     c.add_argument("--largeur", type=int, default=LARGEUR)
     c.add_argument("--hauteur", type=int, default=HAUTEUR)
     c.add_argument("--cadence", type=float, default=15.0)
@@ -610,6 +660,7 @@ def main(argv=None):
     c.add_argument("--dossier", required=True)
     c.add_argument("--modele", choices=("auto",) + MODELES, default="auto")
     c.add_argument("--sortie", help="fichier YAML (défaut : DOSSIER/calibration.yaml)")
+    c.add_argument("--forcer", action="store_true", help="écrire même si les contrôles échouent")
     c.set_defaults(f=cmd_calibrer)
 
     c = sous.add_parser("verifier", help="mesurer une distance avec la calibration")

@@ -160,3 +160,22 @@ def test_capture_damier_sous_la_camera_a_1m(tmp_path, monkeypatch):
     cc.main(["capturer", "--dossier", str(tmp_path), "--nombre", "3", "--cote", str(COTE)])
     assert len(list(tmp_path.glob("vue_*.png"))) == 3
     assert (tmp_path / "apercu.jpg").exists()
+
+
+def test_damier_a_plat_refuse(tmp_path):
+    """Régression du 09/12 : damier posé à plat sous la caméra, jamais incliné. La focale n'est
+    alors pas déterminée (erreur de reprojection faible, fx fausse) : la calibration doit être
+    refusée au lieu d'écrire un fichier faux."""
+    tex, ppm, dec = texture_damier()
+    centre = np.array([(COLS - 1) * COTE / 2, (LIGS - 1) * COTE / 2, 0])
+    rng = np.random.default_rng(1)
+    i = 0
+    for x in (-0.45, -0.2, 0.0, 0.2, 0.45):
+        for y in (-0.25, 0.0, 0.25):
+            r = np.array([rng.normal(0, 0.02), rng.normal(0, 0.02), rng.uniform(-0.5, 0.5)])
+            t = np.array([x, y, 1.0 + rng.normal(0, 0.02)]) - cv2.Rodrigues(r)[0] @ centre
+            cv2.imwrite(str(tmp_path / f"vue_{i:03d}.png"), rendre(r, t, tex, ppm, dec))
+            i += 1
+    with pytest.raises(SystemExit):
+        cc.main(["calibrer", "--dossier", str(tmp_path), "--cote", str(COTE)])
+    assert not (tmp_path / "calibration.yaml").exists()
