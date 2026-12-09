@@ -25,7 +25,7 @@ ros2 launch mavros apm.launch fcu_url:=udp://:14551@
 
 # 3. Mission, avec la vision simulée (MAVROS est lancé par le launch file : sauter le terminal 2)
 source install/setup.bash
-ros2 launch droneload_mission sitl.launch.py methode:=A
+ros2 launch droneload_mission sitl.launch.py mission:=1   # ou mission:=2
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
@@ -36,12 +36,15 @@ Le terminal 3 n'a jamais été lancé sous ROS 2 (voir `src/droneload_mission/RE
 `banc_sitl.py` fait tourner la machine à états de `droneload_mission` contre le SITL, par pymavlink, avec une vision simulée sur la vérité du simulateur. Il se connecte au port TCP 5760 du SITL, sans MAVProxy.
 
 ```bash
-python3 sitl/banc_sitl.py src/droneload_mission --methode A --cible 0.4 0.3
-python3 sitl/banc_sitl.py src/droneload_mission --methode B --perte 0.3   # 30 % d'images sans détection
-python3 sitl/banc_sitl.py src/droneload_mission --methode A --pilote_a 8  # reprise par le pilote à 8 s
+python3 sitl/banc_sitl.py src/droneload_mission --mission 1 --aruco 0 1.5 0.0
+python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --aruco 1 1.2 -0.3 --aruco 0 1.8 0.4
+python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --perte 0.3     # 30 % d'images sans détection
+python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --pilote_a 10   # reprise par le pilote
 ```
 
-Résultats du 09/12/2026 : voir `logs/2026-12-09-campagne-sitl.md`.
+`--aruco ID AVANT DROITE` place un ArUco en mètres depuis le décollage. La pince est simulée sur SERVO5 (`SIM_GRPS_*` dans `config/sitl_sans_gps.parm`).
+
+Résultats du 09/12/2026 : `logs/2026-12-09-campagne-sitl.md` (centrage seul, matin) et `logs/2026-12-09-campagne-sitl-missions.md` (missions 1 et 2).
 
 ## SITL avec Gazebo : terrain DroneLoad 2027
 
