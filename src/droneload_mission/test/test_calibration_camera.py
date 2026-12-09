@@ -102,7 +102,7 @@ def test_detection(dossier):
 
 def test_calibration_retrouve_le_modele(dossier, capsys):
     sortie = dossier / "calibration.yaml"
-    cc.main(["calibrer", "--dossier", str(dossier), "--sortie", str(sortie)])
+    cc.main(["calibrer", "--dossier", str(dossier), "--sortie", str(sortie), "--cote", str(COTE)])
     texte = capsys.readouterr().out
     print(texte)
     donnees = yaml.safe_load(sortie.read_text(encoding="utf-8"))
@@ -135,11 +135,11 @@ def test_verifier_distance(dossier, capsys):
     """La distance au damier mesurée avec la calibration doit valoir la vraie à 1 % près."""
     sortie = dossier / "calibration.yaml"
     if not sortie.exists():
-        cc.main(["calibrer", "--dossier", str(dossier), "--sortie", str(sortie)])
+        cc.main(["calibrer", "--dossier", str(dossier), "--sortie", str(sortie), "--cote", str(COTE)])
     r, t = poses()[7]
     centre = cv2.Rodrigues(r)[0] @ np.array([(COLS - 1) * COTE / 2, (LIGS - 1) * COTE / 2, 0]) + t
     capsys.readouterr()
-    cc.main(["verifier", "--calibration", str(sortie), str(dossier / "vue_007.png")])
+    cc.main(["verifier", "--calibration", str(sortie), "--cote", str(COTE), str(dossier / "vue_007.png")])
     texte = capsys.readouterr().out
     mesure = float(texte.split("distance ")[1].split(" m")[0])
     assert abs(mesure - np.linalg.norm(centre)) < 0.01 * np.linalg.norm(centre)
