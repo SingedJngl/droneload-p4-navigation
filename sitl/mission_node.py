@@ -1,37 +1,50 @@
 #!/usr/bin/env python3
 
-import time
 from enum import Enum, auto
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from rclpy.qos import (
+    QoSProfile,
+    ReliabilityPolicy,
+    DurabilityPolicy
+)
 
+from geometry_msgs.msg import Point, Twist
 from mavros_msgs.msg import State
-from mavros_msgs.srv import SetMode, CommandBool, CommandTOL
-
+from mavros_msgs.srv import (
+    SetMode,
+    CommandBool,
+    CommandTOL
+)
 
 ALTITUDE = 1.5
-HOVER_TIME = 60.0
 
 
 class MissionState(Enum):
     WAITING_FCU = auto()
     SET_GUIDED = auto()
     WAIT_GUIDED = auto()
+
     ARMING = auto()
     WAIT_ARMING = auto()
+
     TAKEOFF = auto()
     WAIT_TAKEOFF = auto()
-    HOVER = auto()
+
+    SEARCH_ARUCO = auto()
+    TRACK_ARUCO = auto()
+
     LANDING = auto()
     WAIT_LANDING = auto()
+
     FINISHED = auto()
 
 
 class MissionNode(Node):
 
     def __init__(self):
+
         super().__init__("mission_node")
 
         qos = QoSProfile(
@@ -49,6 +62,13 @@ class MissionNode(Node):
             qos
         )
 
+        self.create_subscription(
+            Point,
+            "/aruco_pose",
+            self.aruco_callback,
+            10
+        )
+
         self.set_mode_client = self.create_client(
             SetMode,
             "/mavros/set_mode"
@@ -64,10 +84,23 @@ class MissionNode(Node):
             "/mavros/cmd/takeoff"
         )
 
-        self.mission_state = MissionState.WAITING_FCU
+        self.cmd_vel_pub = self.create_publisher(
+            Twist,
+            "/mavros/setpoint_velocity/cmd_vel_unstamped",
+            10
+        )
 
         self.future = None
-        self.hover_start_time = None
+
+        self.aruco_detected = False
+
+        self.aruco_angle_x = 0.0
+        self.aruco_angle_y = 0.0
+        self.aruco_distance = 999.0
+
+        self.mission_state = (
+            MissionState.WAITING_FCU
+        )
 
         self.timer = self.create_timer(
             0.5,
@@ -75,39 +108,56 @@ class MissionNode(Node):
         )
 
     def state_callback(self, msg):
+
         self.current_state = msg
+
+    def aruco_callback(self, msg):
+
+        self.aruco_detected = True
+
+        self.aruco_angle_x = msg.x
+        self.aruco_angle_y = msg.y
+        self.aruco_distance = msg.z
 
     def run_state_machine(self):
 
         #
-        # Attente connexion FCU
+        # FCU
         #
         if self.mission_state == MissionState.WAITING_FCU:
 
             if self.current_state.connected:
-                self.get_logger().info("FCU connectée")
 
-                self.mission_state = MissionState.SET_GUIDED
+                self.get_logger().info(
+                    "FCU connectée"
+                )
+
+                self.mission_state = (
+                    MissionState.SET_GUIDED
+                )
 
         #
-        # Envoi GUIDED
+        # GUIDED
         #
         elif self.mission_state == MissionState.SET_GUIDED:
 
-            self.get_logger().info("Passage en mode GUIDED")
+            self.get_logger().info(
+                "Passage en mode GUIDED"
+            )
 
             request = SetMode.Request()
             request.custom_mode = "GUIDED"
 
-            self.future = self.set_mode_client.call_async(
-                request
+            self.future = (
+                self.set_mode_client.call_async(
+                    request
+                )
             )
 
-            self.mission_state = MissionState.WAIT_GUIDED
+            self.mission_state = (
+                MissionState.WAIT_GUIDED
+            )
 
-        #
-        # Attente réponse GUIDED
-        #
         elif self.mission_state == MissionState.WAIT_GUIDED:
 
             if self.future.done():
@@ -125,7 +175,7 @@ class MissionNode(Node):
                     )
 
         #
-        # Armement
+        # ARMING
         #
         elif self.mission_state == MissionState.ARMING:
 
@@ -136,17 +186,16 @@ class MissionNode(Node):
             request = CommandBool.Request()
             request.value = True
 
-            self.future = self.arm_client.call_async(
-                request
+            self.future = (
+                self.arm_client.call_async(
+                    request
+                )
             )
 
             self.mission_state = (
                 MissionState.WAIT_ARMING
             )
 
-        #
-        # Attente armement
-        #
         elif self.mission_state == MissionState.WAIT_ARMING:
 
             if self.future.done():
@@ -164,7 +213,7 @@ class MissionNode(Node):
                     )
 
         #
-        # Décollage
+        # TAKEOFF
         #
         elif self.mission_state == MissionState.TAKEOFF:
 
@@ -175,17 +224,16 @@ class MissionNode(Node):
             request = CommandTOL.Request()
             request.altitude = ALTITUDE
 
-            self.future = self.takeoff_client.call_async(
-                request
+            self.future = (
+                self.takeoff_client.call_async(
+                    request
+                )
             )
 
             self.mission_state = (
                 MissionState.WAIT_TAKEOFF
             )
 
-        #
-        # Attente validation takeoff
-        #
         elif self.mission_state == MissionState.WAIT_TAKEOFF:
 
             if self.future.done():
@@ -198,33 +246,68 @@ class MissionNode(Node):
                         "Décollage accepté"
                     )
 
-                    self.hover_start_time = time.time()
-
                     self.mission_state = (
-                        MissionState.HOVER
+                        MissionState.SEARCH_ARUCO
                     )
 
         #
-        # Stationnaire
+        # SEARCH ARUCO
         #
-        elif self.mission_state == MissionState.HOVER:
+        elif self.mission_state == MissionState.SEARCH_ARUCO:
 
-            elapsed = (
-                time.time() -
-                self.hover_start_time
-            )
+            if self.aruco_detected:
 
-            if int(elapsed) % 5 == 0:
                 self.get_logger().info(
-                    f"Stationnaire : "
-                    f"{elapsed:.0f}/60 s"
+                    f"Aruco trouvé | "
+                    f"D={self.aruco_distance:.2f}m "
+                    f"AX={self.aruco_angle_x:.2f}"
                 )
 
-            if elapsed >= HOVER_TIME:
+                self.mission_state = (
+                    MissionState.TRACK_ARUCO
+                )
+
+        #
+        # TRACK ARUCO
+        #
+        elif self.mission_state == MissionState.TRACK_ARUCO:
+
+            cmd = Twist()
+
+            #
+            # Correction gauche / droite
+            #
+            if self.aruco_angle_x > 2.0:
+                cmd.linear.y = 0.20
+
+            elif self.aruco_angle_x < -2.0:
+                cmd.linear.y = -0.20
+
+            #
+            # Avancer tant que le marqueur est loin
+            #
+            if self.aruco_distance > 0.2:
+                cmd.linear.x = 0.30
+
+            self.cmd_vel_pub.publish(cmd)
+
+            self.get_logger().info(
+                f"TRACK | "
+                f"D={self.aruco_distance:.2f}m "
+                f"AX={self.aruco_angle_x:.2f} "
+                f"AY={self.aruco_angle_y:.2f}"
+            )
+
+            if self.aruco_distance < 0.2:
+
+                self.get_logger().info(
+                    "Cible atteinte"
+                )
 
                 self.mission_state = (
                     MissionState.LANDING
                 )
+      
 
         #
         # LAND
@@ -238,17 +321,16 @@ class MissionNode(Node):
             request = SetMode.Request()
             request.custom_mode = "LAND"
 
-            self.future = self.set_mode_client.call_async(
-                request
+            self.future = (
+                self.set_mode_client.call_async(
+                    request
+                )
             )
 
             self.mission_state = (
                 MissionState.WAIT_LANDING
             )
 
-        #
-        # Attente confirmation LAND
-        #
         elif self.mission_state == MissionState.WAIT_LANDING:
 
             if self.future.done():
@@ -266,7 +348,7 @@ class MissionNode(Node):
                     )
 
         #
-        # Fin mission
+        # FIN
         #
         elif self.mission_state == MissionState.FINISHED:
 
