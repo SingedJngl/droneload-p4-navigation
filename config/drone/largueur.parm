@@ -1,0 +1,19 @@
+# Largueur : servo MG90S sur MAIN 5 (SERVO5), piloté par la bibliothèque Gripper d'ArduPilot.
+# Statut : PROPOSÉ. Testé en SITL le 09/12/2026 avec la pince simulée, jamais sur le drone.
+# Charger dans Mission Planner, puis REDÉMARRER la Pixhawk (GRIP_ENABLE l'exige).
+#
+# Sortie choisie le 09/12 : MAIN 5. Sur la Pixhawk 6X, MAIN 5 à 8 forment un groupe de
+# fréquence séparé des moteurs (MAIN 1 à 4) : il reste à 50 Hz, ce que demande le MG90S.
+# Le rail servo n'est pas alimenté par la Pixhawk : +5 V de l'UBEC 3 A sur la broche du milieu.
+SERVO5_FUNCTION 28
+GRIP_ENABLE 1
+GRIP_TYPE 1
+# PWM À MESURER au testeur de servo sur le mécanisme monté (P2-04), servo jamais en butée.
+# Les valeurs ci-dessous sont les défauts d'ArduPilot, pas celles du largueur.
+GRIP_GRAB 1900
+GRIP_RELEASE 1100
+# ArduPilot met la pince au NEUTRE au démarrage, pas en position serrée. Mettre ici la même
+# valeur que GRIP_GRAB, sinon la charge peut tomber à la mise sous tension.
+GRIP_NEUTRAL 1900
+# Pas de refermeture automatique après le largage.
+GRIP_AUTOCLOSE 0
