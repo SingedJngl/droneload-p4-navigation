@@ -23,12 +23,25 @@ sim_vehicle.py -v ArduCopter -f X -w \
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ros2 launch mavros apm.launch fcu_url:=udp://:14551@
 
-# 3. Mission
+# 3. Mission, avec la vision simulée (MAVROS est lancé par le launch file : sauter le terminal 2)
 source install/setup.bash
-# commande de lancement à compléter avec le paquet droneload_mission
+ros2 launch droneload_mission sitl.launch.py methode:=A
+ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
-Le fichier `config/sitl_sans_gps.parm` n'est pas encore dans le dépôt.
+Le terminal 3 n'a jamais été lancé sous ROS 2 (voir `src/droneload_mission/README.md`).
+
+### Banc sans ROS
+
+`banc_sitl.py` fait tourner la machine à états de `droneload_mission` contre le SITL, par pymavlink, avec une vision simulée sur la vérité du simulateur. Il se connecte au port TCP 5760 du SITL, sans MAVProxy.
+
+```bash
+python3 sitl/banc_sitl.py src/droneload_mission --methode A --cible 0.4 0.3
+python3 sitl/banc_sitl.py src/droneload_mission --methode B --perte 0.3   # 30 % d'images sans détection
+python3 sitl/banc_sitl.py src/droneload_mission --methode A --pilote_a 8  # reprise par le pilote à 8 s
+```
+
+Résultats du 09/12/2026 : voir `logs/2026-12-09-campagne-sitl.md`.
 
 ## SITL avec Gazebo : terrain DroneLoad 2027
 
