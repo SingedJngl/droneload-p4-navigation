@@ -22,8 +22,14 @@ Pôle P4 de l'équipe ECE Paris au concours DroneLoad 2027 (Planète Sciences, C
 
 - Le terrain du règlement V0.1 existe en simulation Gazebo (`sitl/gazebo/`, procédure et état des essais dans `sitl/README.md`). Les cotes sont dans `sitl/gazebo/terrain.yaml`, seul fichier à modifier ; le monde est généré.
 - `sitl/gazebo/vol_demo.py` est testé en SITL. C'est un vol par points connus d'avance, sans vision ni machine à états. Ce n'est pas la mission.
-- Le paquet `droneload_mission` n'est pas dans le dépôt. `config/sitl_sans_gps.parm` non plus : la navigation sans GPS n'a pas été simulée depuis ce dépôt.
 - Le drone n'a pas volé.
+
+## État au 09/12/2026
+
+- Objectif du rendu PPE : centrage sur l'ArUco 0 et posé, en autonome.
+- Paquet `src/droneload_mission` : `/vision`, `/mission`, vision simulée, launch files. Logique testée hors ROS et en SITL sans GPS par `sitl/banc_sitl.py`. **Nœuds ROS jamais lancés.**
+- `config/sitl_sans_gps.parm` existe. `config/drone/precland.parm` est proposé.
+- Le drone vole en LOITER sur flow : stationnaire validé (P2-05), annoncé le 09/12.
 
 ## Règles
 
