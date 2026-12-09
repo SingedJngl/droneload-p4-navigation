@@ -1,0 +1,50 @@
+# Réglages des nœuds /vision et /mission. Statut de chaque valeur :
+#   [R] règlement, [D] décidé par l'équipe, [M] mesuré, [P] proposé (jamais testé en vol).
+# Le bloc /** est lu par les deux nœuds : la position de la caméra n'est écrite qu'une fois.
+/**:
+  ros__parameters:
+    # Caméra au-dessus du centre du drone, en base_link (x avant, y gauche, z haut), en m.
+    position_camera: [0.10, 0.0, -0.07]      # [P] à mesurer sur le drone (P1)
+    topic_telemetre: /mavros/distance_sensor/rangefinder_pub
+
+/vision:
+  ros__parameters:
+    source: picamera2                 # picamera2 | ros | v4l2
+    largeur: 1536                     # [P] mode 16:9 de l'IMX708, à fixer avec P3
+    hauteur_px: 864
+    cadence_hz: 15.0                  # [P]
+    fichier_calibration: ""           # chemin du .yaml de la calibration au damier (P3-04)
+    champ_horizontal_deg: 102.0       # secours sans calibration (fiche Raspberry Pi)
+    rotation_image_deg: 0.0           # [P] 0 = haut de l'image vers l'avant du drone, à vérifier
+    dictionnaire: DICT_4X4_50         # [R]
+    ids_acceptes: [0]                 # [D] ArUco de démonstration (P3-01)
+    taille_marqueur: 0.20             # [R] côté en m, sert au secours de la hauteur
+    source_hauteur: telemetre         # telemetre | aruco
+    decalage_hauteur_camera: 0.0      # [P] hauteur caméra − hauteur télémètre
+    cadence_image_annotee_hz: 5.0
+
+/mission:
+  ros__parameters:
+    methode: A                        # A Precision Landing (ArduPilot) | B centrage en GUIDED
+    demarrage_auto: false             # true : la mission part dès que la liaison est prête
+    hauteur_vol: 1.2                  # [P] architecture §3
+    duree_confirmation: 0.5           # [P]
+    perte_cible: 0.5                  # [D] contrat /vision/cible
+    retour_recherche: 3.0             # [P]
+    duree_recherche_max: 30.0         # [P]
+    duree_mission_max: 240.0          # [P]
+    tension_atterrissage: 3.5         # [P] architecture §3, V par élément
+    nb_elements_batterie: 4           # [D] LiPo 4S
+    origine_latitude: 48.85           # sans importance sans GPS, doit seulement être plausible
+    origine_longitude: 2.29
+    # Méthode B seulement
+    gain_xy: 0.8                      # [P]
+    vitesse_xy_max: 0.3               # [P]
+    gain_z: 1.0                       # [P]
+    vitesse_z_max: 0.3                # [P]
+    zone_morte: 0.03                  # [P]
+    ecart_max: 0.10                   # [P] architecture §3
+    vitesse_max: 0.15                 # [P] architecture §3
+    duree_stable: 1.0                 # [P] architecture §3
+    vitesse_descente: 0.25            # [P]
+    hauteur_finale: 0.40              # [P] sous ce seuil la caméra ne voit plus le marqueur entier
