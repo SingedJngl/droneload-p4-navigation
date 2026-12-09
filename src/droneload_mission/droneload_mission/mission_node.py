@@ -1,15 +1,21 @@
 """Nœud /mission : relie la machine à états (machine.py) à MAVROS.
 
+Paramètre `mission` :
+- 1 : décollage à 1,5 m, recherche de l'ArUco 0 devant le nez, precision landing dessus ;
+- 2 : largage sur l'ArUco 1 à 1,0 m, remontée, puis precision landing sur l'ArUco 0.
+
 Entrées : état, position, vitesse et attitude de la Pixhawk par MAVROS, télémètre, batterie,
-`/vision/cible`. Sorties : appels de service MAVROS et consignes GUIDED. En méthode A, chaque
-mesure de la vision est aussi relayée à la Pixhawk en LANDING_TARGET, ce qui nourrit le
-Precision Landing d'ArduPilot.
+`/vision/cible_<id>` pour chaque ArUco du plan. Sorties : appels de service MAVROS, consignes
+GUIDED, ordre de la pince (MAV_CMD_DO_GRIPPER) et, pour l'ArUco de posé, relais des mesures en
+LANDING_TARGET vers le precision landing d'ArduPilot.
 
 Démarrage : `ros2 service call /mission/demarrer std_srvs/srv/Trigger` (ou paramètre
-`demarrage_auto`). Arrêt propre en vol : `/mission/atterrir`. Le pilote de sécurité reprend la
-main à tout instant en changeant de mode sur la radio : la mission le détecte et s'arrête.
+`demarrage_auto`). Atterrissage sur place demandé par l'opérateur : `/mission/atterrir`. Le
+pilote de sécurité reprend la main à tout instant en changeant de mode sur la radio : la mission
+le détecte et n'envoie plus rien.
 """
 
+import dataclasses
 import math
 from collections import deque
 
@@ -17,7 +23,8 @@ import rclpy
 from geographic_msgs.msg import GeoPointStamped
 from geometry_msgs.msg import PointStamped, PoseStamped, TwistStamped
 from mavros_msgs.msg import LandingTarget, State
-from mavros_msgs.srv import CommandBool, CommandTOL, SetMode, StreamRate
+from mavros_msgs.srv import CommandBool, CommandLong, CommandTOL, SetMode, StreamRate
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
@@ -30,34 +37,32 @@ from .geometrie import Vecteur, angles_landing_target
 
 MAV_FRAME_BODY_FRD = 12           # valeur MAVLink ; les constantes de LandingTarget.msg sont décalées
 LANDING_TARGET_TYPE_VISION_FIDUCIAL = 2
+MAV_CMD_DO_GRIPPER = 211
+
+
+def reglages_depuis_parametres(noeud):
+    """Chaque champ de machine.Reglages devient un paramètre ROS de même nom et même défaut."""
+    valeurs = {}
+    for f in dataclasses.fields(m.Reglages):
+        if f.name == "position_camera":
+            pos = noeud.declare_parameter("position_camera", [0.0, 0.0, 0.0]).value
+            valeurs[f.name] = Vecteur(*[float(v) for v in pos])
+        else:
+            # Typage dynamique : « 2 » écrit dans le YAML pour une valeur réelle reste accepté.
+            valeur = noeud.declare_parameter(
+                f.name, float(f.default), ParameterDescriptor(dynamic_typing=True)).value
+            valeurs[f.name] = float(valeur)
+    return m.Reglages(**valeurs)
 
 
 class NoeudMission(Node):
     def __init__(self):
         super().__init__("mission")
         p = self.declare_parameter
-        pos = p("position_camera", [0.0, 0.0, 0.0]).value
-        self.reglages = m.Reglages(
-            methode=p("methode", "A").value,
-            hauteur_vol=p("hauteur_vol", 1.2).value,
-            duree_confirmation=p("duree_confirmation", 0.5).value,
-            perte_cible=p("perte_cible", 0.5).value,
-            retour_recherche=p("retour_recherche", 3.0).value,
-            duree_recherche_max=p("duree_recherche_max", 30.0).value,
-            duree_mission_max=p("duree_mission_max", 240.0).value,
-            gain_xy=p("gain_xy", 0.8).value,
-            vitesse_xy_max=p("vitesse_xy_max", 0.3).value,
-            gain_z=p("gain_z", 1.0).value,
-            vitesse_z_max=p("vitesse_z_max", 0.3).value,
-            zone_morte=p("zone_morte", 0.03).value,
-            ecart_max=p("ecart_max", 0.10).value,
-            vitesse_max=p("vitesse_max", 0.15).value,
-            duree_stable=p("duree_stable", 1.0).value,
-            vitesse_descente=p("vitesse_descente", 0.25).value,
-            hauteur_finale=p("hauteur_finale", 0.40).value,
-            position_camera=Vecteur(*[float(v) for v in pos]),
-            tension_atterrissage=p("tension_atterrissage", 3.5).value,
-        )
+        self.reglages = reglages_depuis_parametres(self)
+        numero = int(p("mission", 1).value)
+        methode_pose = p("methode_pose", "A").value
+        self.plan = m.plan_mission(numero, methode_pose)
         self.nb_elements = p("nb_elements_batterie", 4).value
         self.origine_lat = p("origine_latitude", 48.85).value
         self.origine_lon = p("origine_longitude", 2.29).value
@@ -65,7 +70,7 @@ class NoeudMission(Node):
         self.topic_telemetre = p("topic_telemetre", "/mavros/distance_sensor/rangefinder_pub").value
         frequence = p("frequence_hz", 20.0).value
 
-        self.machine = m.Machine(self.reglages)
+        self.machine = m.Machine(self.reglages, self.plan)
         self.etat_mavros = None
         self.t_etat_mavros = None
         self.pose = None
@@ -74,7 +79,8 @@ class NoeudMission(Node):
         self.t_telemetre = None
         self.tension = None
         self.origine_recue = False
-        self.mesure = None
+        self.mesures = {}
+        self.id_suivi = None                        # ArUco relayé en LANDING_TARGET
         self.attitudes = deque(maxlen=100)          # (temps, quaternion) pour dater l'attitude
         self.t_flux = -1e9
         self.forcer_atterrissage = False
@@ -93,7 +99,9 @@ class NoeudMission(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(GeoPointStamped, "/mavros/global_position/gp_origin",
                                  self._sur_origine, qos_profile_sensor_data)
-        self.create_subscription(PointStamped, "/vision/cible", self._sur_cible, 10)
+        for ident in sorted({e.ident for e in self.plan}):
+            self.create_subscription(PointStamped, f"/vision/cible_{ident}",
+                                     lambda msg, i=ident: self._sur_cible(i, msg), 10)
 
         self.pub_origine = self.create_publisher(GeoPointStamped,
                                                  "/mavros/global_position/set_gp_origin", 10)
@@ -105,13 +113,14 @@ class NoeudMission(Node):
         self.srv_mode = self.create_client(SetMode, "/mavros/set_mode")
         self.srv_armement = self.create_client(CommandBool, "/mavros/cmd/arming")
         self.srv_decollage = self.create_client(CommandTOL, "/mavros/cmd/takeoff")
+        self.srv_commande = self.create_client(CommandLong, "/mavros/cmd/command")
         self.srv_flux = self.create_client(StreamRate, "/mavros/set_stream_rate")
 
         self.create_service(Trigger, "/mission/demarrer", self._demarrer)
         self.create_service(Trigger, "/mission/atterrir", self._atterrir)
         self.create_timer(1.0 / frequence, self._pas)
-        self.get_logger().info(f"Mission prête, méthode {self.reglages.methode}. "
-                               "En attente de /mission/demarrer.")
+        etapes = ", ".join(f"{type(e).__name__} ArUco {e.ident}" for e in self.plan)
+        self.get_logger().info(f"Mission {numero} prête ({etapes}). En attente de /mission/demarrer.")
 
     # ------------------------------------------------------------ entrées
 
@@ -151,11 +160,11 @@ class NoeudMission(Node):
             return None
         return min(self.attitudes, key=lambda a: abs(a[0] - t))[1]
 
-    def _sur_cible(self, msg):
+    def _sur_cible(self, ident, msg):
         t = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
         v = Vecteur(msg.point.x, msg.point.y, msg.point.z)
-        self.mesure = m.Mesure(v, t, self._attitude_a(t))
-        if self.reglages.methode == "A":
+        self.mesures[ident] = m.Mesure(v, t, self._attitude_a(t))
+        if ident == self.id_suivi:
             self._relayer_landing_target(msg, v)
 
     def _relayer_landing_target(self, msg, v):
@@ -210,7 +219,8 @@ class NoeudMission(Node):
             t=t, connecte=connecte, arme=bool(e.armed) if e else False,
             mode=e.mode if e else "", position=position, vitesse=self.vitesse,
             attitude=attitude, hauteur_telemetre=hauteur, tension_element=self.tension,
-            origine_recue=self.origine_recue, demarrage=self.demarrage, mesure=self.mesure)
+            origine_recue=self.origine_recue, demarrage=self.demarrage,
+            mesures=dict(self.mesures))
 
     def _pas(self):
         o = self._observation()
@@ -218,7 +228,7 @@ class NoeudMission(Node):
         cmds = self.machine.forcer_atterrissage(o.t) if self.forcer_atterrissage else []
         self.forcer_atterrissage = False
         for c in cmds + self.machine.pas(o):
-            self._executer(c, o)
+            self._executer(c)
         if self.machine.etat != self.dernier_etat_publie:
             self.dernier_etat_publie = self.machine.etat
             texte = self.machine.etat + (f" ({self.machine.raison})" if self.machine.raison else "")
@@ -241,11 +251,13 @@ class NoeudMission(Node):
         def fin(f):
             r = f.result()
             ok = r is not None and (getattr(r, "success", None) or getattr(r, "mode_sent", None))
-            if not ok:
+            if ok:
+                self.get_logger().info(f"{texte} : accepté")
+            else:
                 self.get_logger().warning(f"{texte} : refusé par la Pixhawk ({r})")
         futur.add_done_callback(fin)
 
-    def _executer(self, c, o):
+    def _executer(self, c):
         if isinstance(c, m.Journal):
             self.get_logger().info(c.texte)
         elif isinstance(c, m.DefinirOrigine):
@@ -262,6 +274,13 @@ class NoeudMission(Node):
         elif isinstance(c, m.Decoller):
             self._appeler(self.srv_decollage, CommandTOL.Request(altitude=float(c.hauteur)),
                           "décollage")
+        elif isinstance(c, m.Pince):
+            # param1 : numéro de pince (ignoré par ArduPilot), param2 : 0 libère, 1 serre.
+            req = CommandLong.Request(command=MAV_CMD_DO_GRIPPER, param1=1.0,
+                                      param2=0.0 if c.lacher else 1.0)
+            self._appeler(self.srv_commande, req, "largage" if c.lacher else "serrage de la pince")
+        elif isinstance(c, m.SuivreCible):
+            self.id_suivi = c.ident
         elif isinstance(c, m.ConsignePosition):
             msg = PoseStamped()
             msg.header.stamp = self.get_clock().now().to_msg()

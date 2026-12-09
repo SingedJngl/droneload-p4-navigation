@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from droneload_mission import machine as m
@@ -5,91 +7,168 @@ from droneload_mission.geometrie import Vecteur
 
 from simulateur import Scenario, Simulateur
 
-
-def reglages(methode):
-    return m.Reglages(methode=methode, position_camera=Vecteur(0.10, 0.0, -0.07))
+CAMERA = Vecteur(0.10, 0.0, -0.07)
 
 
-def etats(sim):
+def reglages():
+    return m.Reglages(position_camera=CAMERA)
+
+
+def transitions(sim):
+    return [t.split(" → ")[1].split(" :")[0] for _, t in sim.journal if " → " in t]
+
+
+def textes(sim):
     return [t for _, t in sim.journal]
 
 
+def aruco_aleatoire(rng, n):
+    """ArUco entre 1 et 2 m devant, ±0,5 m sur le côté, espacés d'au moins 0,5 m."""
+    while True:
+        pts = [(rng.uniform(1.0, 2.0), rng.uniform(-0.5, 0.5)) for _ in range(n)]
+        if n == 1 or ((pts[0][0] - pts[1][0]) ** 2 + (pts[0][1] - pts[1][1]) ** 2) ** 0.5 > 0.5:
+            return pts
+
+
+# --------------------------------------------------------------- mission 1
+
 @pytest.mark.parametrize("methode", ["A", "B"])
-def test_dix_missions_nominales(methode):
-    """Critère de P4-04 : au moins 9 posés sur 10 à 20 cm ou moins, vision bruitée à 3 cm."""
+def test_mission1_dix_poses(methode):
+    """Critère de P4-04 : au moins 9 posés sur 10 à 20 cm ou moins, ArUco entre 1 et 2 m."""
+    rng = random.Random(1)
     erreurs = []
     for graine in range(10):
-        sim = Simulateur(reglages(methode), Scenario(), graine).executer()
-        assert sim.machine.etat == m.TERMINEE, etats(sim)
-        erreurs.append(sim.erreur_pose())
+        (a,) = aruco_aleatoire(rng, 1)
+        sim = Simulateur(reglages(), m.plan_mission(1, methode), Scenario(aruco={0: a}), graine)
+        sim.executer()
+        assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+        erreurs.append(sim.erreur(0))
     assert sum(e <= 0.20 for e in erreurs) >= 9, erreurs
 
 
-def test_sequence_b():
-    sim = Simulateur(reglages("B"), Scenario(), 1).executer()
-    suite = [t.split(" → ")[1].split(" :")[0] for t in etats(sim) if " → " in t]
-    assert suite == ["ORIGINE", "GUIDED", "ARMEMENT", "DECOLLAGE", "RECHERCHE", "CENTRAGE",
-                     "DESCENTE", "ATTERRISSAGE", "TERMINEE"]
+def test_mission1_sequence():
+    sim = Simulateur(reglages(), m.plan_mission(1), Scenario(aruco={0: (1.8, 0.2)}), 0).executer()
+    assert transitions(sim) == ["ORIGINE", "GUIDED", "ARMEMENT", "DECOLLAGE", "RECHERCHE",
+                                "APPROCHE", "PRECISION_LANDING", "TERMINEE"]
+    # Hors du champ au décollage (1,8 m devant) : le drone a dû avancer pour le voir.
+    assert not any(isinstance(c, m.Pince) for _, c in sim.commandes)
 
 
-def test_decollage_juste_apres_armement():
-    """ArduPilot désarme après 10 s sans décollage : l'ordre part au pas de l'armement."""
-    sim = Simulateur(reglages("A"), Scenario(), 0).executer()
+def test_decollage_a_1m5_juste_apres_armement():
+    sim = Simulateur(reglages(), m.plan_mission(1), Scenario(), 0).executer()
     t_arme = next(t for t, c in sim.commandes if isinstance(c, m.Armer))
-    t_dec = next(t for t, c in sim.commandes if isinstance(c, m.Decoller))
-    assert t_dec - t_arme < 1.0
+    dec = next((t, c) for t, c in sim.commandes if isinstance(c, m.Decoller))
+    assert dec[0] - t_arme < 1.0 and dec[1].hauteur == 1.5
 
 
-@pytest.mark.parametrize("methode", ["A", "B"])
-def test_cible_jamais_vue(methode):
-    r = reglages(methode)
-    r.duree_recherche_max = 10.0
-    sim = Simulateur(r, Scenario(cible_visible=False), 0).executer()
-    assert sim.machine.etat == m.TERMINEE
-    assert any("cible non trouvée" in t for t in etats(sim))
-
+# --------------------------------------------------------------- mission 2
 
 @pytest.mark.parametrize("methode", ["A", "B"])
-def test_reprise_par_le_pilote(methode):
-    sim = Simulateur(reglages(methode), Scenario(mode_pilote_a=4.5), 0).executer()
+def test_mission2_dix_missions(methode):
+    rng = random.Random(2)
+    for graine in range(10):
+        a1, a0 = aruco_aleatoire(rng, 2)
+        sim = Simulateur(reglages(), m.plan_mission(2, methode),
+                         Scenario(aruco={1: a1, 0: a0}), graine).executer()
+        assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, (a1, a0, textes(sim))
+        assert len(sim.largages) == 1
+        x, y, z = sim.largages[0]
+        assert sim.erreur(1, (x, y)) <= 0.10, (a1, a0, sim.erreur(1, (x, y)))
+        assert abs(z - 1.0) <= 0.15
+        assert sim.erreur(0) <= 0.20, (a1, a0, sim.erreur(0))
+
+
+def test_mission2_sequence_et_pince():
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (1.3, -0.3), 0: (1.9, 0.4)}), 0).executer()
+    assert transitions(sim) == [
+        "ORIGINE", "GUIDED", "SAISIE", "ARMEMENT", "DECOLLAGE",
+        "RECHERCHE", "APPROCHE", "DESCENTE_LARGAGE", "LARGAGE", "REMONTEE",
+        "RECHERCHE", "APPROCHE", "PRECISION_LANDING", "TERMINEE"]
+    pinces = [(t, c.lacher) for t, c in sim.commandes if isinstance(c, m.Pince)]
+    t_arme = next(t for t, c in sim.commandes if isinstance(c, m.Armer))
+    assert pinces[0][1] is False and pinces[0][0] < t_arme      # serrée avant l'armement
+    assert [lacher for _, lacher in pinces] == [False, True]    # un seul largage
+    # Precision landing seulement sur l'ArUco 0 : jamais l'ArUco 1 relayé à la Pixhawk.
+    suivis = [c.ident for _, c in sim.commandes if isinstance(c, m.SuivreCible)]
+    assert suivis == [None, 0]
+
+
+def test_mission2_aruco0_retrouve_par_la_memoire():
+    """L'ArUco 0, vu pendant l'approche de l'ArUco 1, hors du champ après la remontée."""
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (2.0, 0.0), 0: (1.0, 0.0)}), 4).executer()
+    assert sim.machine.reussie and sim.erreur(0) <= 0.20
+    assert 0 in sim.machine.memoire
+
+
+# ----------------------------------------------------------- cas dégradés
+
+@pytest.mark.parametrize("mission", [1, 2])
+def test_aruco_jamais_vu_balayage_puis_pose(mission):
+    sim = Simulateur(reglages(), m.plan_mission(mission), Scenario(visibles=False), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie
+    assert any("retour vers le départ" in t for t in textes(sim))
+    assert "non trouvé" in sim.machine.raison
+    assert abs(sim.pos.x) < 0.3 and abs(sim.pos.y) < 0.3      # revenu au point de décollage
+    assert not any(isinstance(c, m.Pince) and c.lacher for _, c in sim.commandes)
+
+
+def test_aruco_trop_loin():
+    sim = Simulateur(reglages(), m.plan_mission(1), Scenario(aruco={0: (4.5, 0.0)}), 0).executer()
+    assert not sim.machine.reussie
+
+
+@pytest.mark.parametrize("mission", [1, 2])
+def test_reprise_par_le_pilote(mission):
+    sim = Simulateur(reglages(), m.plan_mission(mission), Scenario(mode_pilote_a=8.0), 0).executer()
     assert sim.machine.etat == m.REPRISE_MANUELLE
     t_fin = max(t for t, c in sim.commandes if isinstance(c, m.Journal))
-    # Plus aucune consigne après la reprise.
     assert not [c for t, c in sim.commandes if t > t_fin]
 
 
 def test_perte_de_liaison():
-    sim = Simulateur(reglages("B"), Scenario(coupure_liaison_a=4.5), 0).executer(duree=30)
+    sim = Simulateur(reglages(), m.plan_mission(2), Scenario(coupure_liaison_a=8.0), 0)
+    sim.executer(duree=40)
     assert sim.machine.etat == m.PERTE_LIAISON
 
 
-def test_batterie_faible_atterrit():
-    sim = Simulateur(reglages("B"), Scenario(batterie_faible_a=4.5), 0).executer()
-    assert sim.machine.etat == m.TERMINEE
-    assert any("batterie" in t for t in etats(sim))
+def test_batterie_faible_atterrit_sans_larguer():
+    sim = Simulateur(reglages(), m.plan_mission(2), Scenario(batterie_faible_a=6.0), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie
+    assert "batterie" in sim.machine.raison
 
 
-def test_cible_perdue_pendant_le_centrage_b():
-    """Cible cachée 5 s en plein centrage : arrêt sur place, retour en recherche, puis posé."""
-    sim = Simulateur(reglages("B"), Scenario(), 3)
-    cachee = {"debut": None}
-    original = sim.cible_vue
+def test_aruco1_cache_pendant_la_descente():
+    """ArUco 1 caché 5 s pendant la descente vers 1 m : retour en recherche, puis largage."""
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (1.4, 0.2), 0: (1.9, -0.3)}), 3)
+    cache = {"debut": None}
+    original = sim.vues
 
-    def vue():
-        if sim.machine.etat == m.CENTRAGE and cachee["debut"] is None:
-            cachee["debut"] = sim.t
-        if cachee["debut"] is not None and sim.t - cachee["debut"] < 5.0:
-            return None
-        return original()
-    sim.cible_vue = vue
+    def vues():
+        if sim.machine.etat == m.DESCENTE_LARGAGE and cache["debut"] is None:
+            cache["debut"] = sim.t
+        v = original()
+        if cache["debut"] is not None and sim.t - cache["debut"] < 5.0:
+            v.pop(1, None)
+        return v
+    sim.vues = vues
     sim.executer()
-    assert sim.machine.etat == m.TERMINEE
-    assert any("retour en recherche" in t for t in etats(sim))
-    assert sim.erreur_pose() <= 0.20
+    assert sim.machine.reussie
+    assert any("perdu pendant la descente" in t for t in textes(sim))
+    assert sim.erreur(1, sim.largages[0]) <= 0.10
 
 
 def test_drone_deja_arme_refuse():
-    sim = Simulateur(reglages("A"), Scenario(), 0)
+    sim = Simulateur(reglages(), m.plan_mission(1), Scenario(), 0)
     sim.arme = True
     sim.executer(duree=5)
     assert sim.machine.etat == m.ECHEC
+
+
+def test_plan_invalide():
+    with pytest.raises(ValueError):
+        m.Machine(reglages(), [m.Larguer(1)])
+    with pytest.raises(ValueError):
+        m.plan_mission(3)

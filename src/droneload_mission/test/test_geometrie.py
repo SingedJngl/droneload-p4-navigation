@@ -78,3 +78,12 @@ def test_sans_correction_l_inclinaison_fausse_l_ecart():
     assert proche(abs(v.x), 1.5 * math.tan(math.radians(5)), 0.01)   # 13 cm de faux écart
     ex, ey = ecart_horizontal_enu(v, q)
     assert proche(ex, 0, 1e-9) and proche(ey, 0, 1e-9)
+
+
+def test_champ_rectangulaire_a_1m5():
+    """À 1,5 m, l'image couvre ±1,85 m sur les côtés mais ±0,99 m devant et derrière."""
+    from droneload_mission.geometrie import dans_le_champ
+    assert dans_le_champ(Vecteur(0.0, -1.8, -1.5), 51, 33.5)        # 1,8 m à droite : vu
+    assert dans_le_champ(Vecteur(0.95, 0.0, -1.5), 51, 33.5)        # 0,95 m devant : vu
+    assert not dans_le_champ(Vecteur(1.2, 0.0, -1.5), 51, 33.5)     # 1,2 m devant : hors champ
+    assert dans_le_champ(Vecteur(1.2, 0.0, -1.5), 51, 33.5, rotation_image_deg=90)

@@ -1,9 +1,10 @@
 """Nœud /vision : détecte l'ArUco et publie l'écart cible − drone sur /vision/cible.
 
 Contrat : docs/interface-vision-mission.md. Résumé :
-- `/vision/cible`, geometry_msgs/PointStamped, repère `base_link` (FLU), en mètres, horodaté à
-  la capture. z vaut moins la hauteur utilisée pour la conversion ;
-- rien n'est publié quand la cible n'est pas vue.
+- `/vision/cible_<id>` pour chaque ArUco accepté vu, et `/vision/cible` pour le plus proche du
+  centre de l'image ; geometry_msgs/PointStamped, repère `base_link` (FLU), en mètres, horodaté
+  à la capture. z vaut moins la hauteur utilisée pour la conversion ;
+- rien n'est publié quand un ArUco n'est pas vu.
 
 Sources d'image (paramètre `source`) :
 - `picamera2` : Camera Module 3 sur le Pi 5, sans ROS entre la caméra et la détection ;
@@ -62,11 +63,12 @@ class NoeudVision(Node):
         self.detecteur = DetecteurAruco(
             intr,
             p("dictionnaire", "DICT_4X4_50").value,
-            p("ids_acceptes", [0]).value,
+            p("ids_acceptes", [0, 1]).value,
             p("taille_marqueur", 0.20).value,
         )
 
         self.pub_cible = self.create_publisher(PointStamped, "/vision/cible", 10)
+        self.pubs_id = {}
         self.pub_image = self.create_publisher(CompressedImage, "/vision/image_annotee/compressed", 1)
         self.pub_texte = self.create_publisher(String, "/vision/etat", 10)
 
@@ -154,28 +156,45 @@ class NoeudVision(Node):
     def traiter(self, image, stamp):
         debut = time.monotonic()
         detections = self.detecteur.detecter(image)
-        texte = "cible non vue"
-        if detections:
-            # Plusieurs ArUco acceptés visibles : on prend le plus proche du centre de l'image.
-            d = min(detections, key=lambda d: d.centre_norm[0] ** 2 + d.centre_norm[1] ** 2)
+        textes = []
+        ecarts = {}
+        for d in detections:
             h, origine = self.hauteur(d)
-            if h is not None and h > 0.05:
-                v = ecart_flu(d.centre_norm[0], d.centre_norm[1], h,
-                              self.position_camera, self.rotation_image)
-                msg = PointStamped()
-                msg.header.stamp = stamp.to_msg()
-                msg.header.frame_id = "base_link"
-                msg.point.x, msg.point.y, msg.point.z = v.x, v.y, v.z
-                self.pub_cible.publish(msg)
-                texte = (f"ArUco {d.identifiant} : avant {v.x * 100:+.0f} cm, "
-                         f"gauche {v.y * 100:+.0f} cm, h {h:.2f} m ({origine})")
-            else:
-                texte = f"ArUco {d.identifiant} vu, hauteur inconnue"
+            if h is None or h <= 0.05:
+                textes.append(f"ArUco {d.identifiant} vu, hauteur inconnue")
+                continue
+            v = ecart_flu(d.centre_norm[0], d.centre_norm[1], h,
+                          self.position_camera, self.rotation_image)
+            ecarts[d.identifiant] = (d, v)
+            msg = self._point(v, stamp)
+            self._publieur(d.identifiant).publish(msg)
+            textes.append(f"ArUco {d.identifiant} : avant {v.x * 100:+.0f} cm, "
+                          f"gauche {v.y * 100:+.0f} cm, h {h:.2f} m ({origine})")
+        if ecarts:
+            # /vision/cible (contrat v2) : l'ArUco accepté le plus proche du centre de l'image.
+            d, v = min(ecarts.values(),
+                       key=lambda dv: dv[0].centre_norm[0] ** 2 + dv[0].centre_norm[1] ** 2)
+            self.pub_cible.publish(self._point(v, stamp))
+        texte = " | ".join(textes) if textes else "aucun ArUco vu"
         self.pub_texte.publish(String(data=texte))
         self.latences.append(time.monotonic() - debut)
         self.compteur += 1
         self._publier_image(image, detections, texte, stamp)
         self._statistiques()
+
+    def _publieur(self, ident):
+        """/vision/cible_<id> (contrat v3), créé au premier passage de l'ArUco."""
+        if ident not in self.pubs_id:
+            self.pubs_id[ident] = self.create_publisher(PointStamped, f"/vision/cible_{ident}", 10)
+        return self.pubs_id[ident]
+
+    @staticmethod
+    def _point(v, stamp):
+        msg = PointStamped()
+        msg.header.stamp = stamp.to_msg()
+        msg.header.frame_id = "base_link"
+        msg.point.x, msg.point.y, msg.point.z = v.x, v.y, v.z
+        return msg
 
     def _publier_image(self, image, detections, texte, stamp):
         if self.cadence_image <= 0 or self.pub_image.get_subscription_count() == 0:

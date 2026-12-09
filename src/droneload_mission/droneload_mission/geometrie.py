@@ -151,3 +151,19 @@ def mesure_simulee(cible_enu, drone_enu, attitude, position_camera=Vecteur(0.0, 
     hauteur_verticale = camera_enu.z - cible_enu.z
     distance_telemetre = hauteur_verticale / -axe_bas_enu.z
     return position_camera + rayon_body * (distance_telemetre / -rayon_body.z)
+
+
+def dans_le_champ(rayon_flu, demi_champ_largeur_deg, demi_champ_hauteur_deg, rotation_image_deg=0.0):
+    """Vrai si le rayon (base_link, depuis la caméra) tombe dans l'image rectangulaire.
+
+    La largeur de l'image est l'axe gauche-droite quand `rotation_image_deg` vaut 0.
+    """
+    if rayon_flu.z >= 0.0:
+        return False
+    avant, droite = rayon_flu.x, -rayon_flu.y
+    psi = math.radians(rotation_image_deg)
+    avant_image = avant * math.cos(psi) + droite * math.sin(psi)
+    droite_image = -avant * math.sin(psi) + droite * math.cos(psi)
+    bas = -rayon_flu.z
+    return (abs(droite_image) / bas <= math.tan(math.radians(demi_champ_largeur_deg))
+            and abs(avant_image) / bas <= math.tan(math.radians(demi_champ_hauteur_deg)))

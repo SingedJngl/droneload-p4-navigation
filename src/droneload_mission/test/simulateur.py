@@ -2,14 +2,16 @@
 
 Il ne reproduit pas la dynamique du drone : il vérifie l'enchaînement des états, les
 surveillances et la convergence des consignes. Le SITL reste nécessaire pour le reste.
+Les ArUco sont donnés en (avant, droite) depuis le point de décollage, au cap de décollage.
 """
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from droneload_mission import machine as m
-from droneload_mission.geometrie import Vecteur, mesure_simulee, saturer
+from droneload_mission.geometrie import (Vecteur, dans_le_champ, ecart_horizontal_enu,
+                                         mesure_simulee, saturer)
 
 
 def quat_lacet(lacet, tangage=0.0, roulis=0.0):
@@ -22,40 +24,51 @@ def quat_lacet(lacet, tangage=0.0, roulis=0.0):
 
 @dataclass
 class Scenario:
-    cible: Vecteur = Vecteur(0.4, 0.3, 0.0)
+    aruco: dict = field(default_factory=lambda: {0: (1.5, 0.0)})   # id → (avant, droite)
     bruit: float = 0.03
     latence: float = 0.1
     lacet: float = 0.6
-    cible_visible: bool = True
+    visibles: bool = True
     mode_pilote_a: float = None          # instant où le pilote bascule en LOITER
     coupure_liaison_a: float = None
     tension: float = 3.9
     batterie_faible_a: float = None
-    demi_champ: float = math.radians(40)
     position_camera: Vecteur = Vecteur(0.10, 0.0, -0.07)
 
 
 class Simulateur:
-    def __init__(self, reglages, scenario, graine=0):
+    def __init__(self, reglages, plan, scenario, graine=0):
         random.seed(graine)
-        self.r, self.s = reglages, scenario
-        self.machine = m.Machine(reglages)
+        self.r, self.s, self.plan = reglages, scenario, plan
+        self.machine = m.Machine(reglages, plan)
         self.t = 0.0
         self.pos = Vecteur(0.0, 0.0, 0.0)
         self.vel = Vecteur(0.0, 0.0, 0.0)
         self.arme, self.mode, self.origine = False, "STABILIZE", False
         self.consigne_pos, self.consigne_vit, self.t_consigne_vit = None, None, -1e9
-        self.mesures = []                 # (t_dispo, Mesure)
+        self.mesures = []                 # (t_dispo, id, Mesure)
         self.journal = []
         self.commandes = []
+        self.id_suivi = None
+        self.pince_serree = False
+        self.largages = []                # position (x, y) au moment du largage
+        c, s = math.cos(scenario.lacet), math.sin(scenario.lacet)
+        self.aruco = {i: Vecteur(a * c + d * s, a * s - d * c, 0.0)
+                      for i, (a, d) in scenario.aruco.items()}
 
     def attitude(self):
         # Inclinaison proportionnelle à la vitesse horizontale, pour exercer la correction.
-        return quat_lacet(self.s.lacet, tangage=0.2 * self.vel.x, roulis=-0.2 * self.vel.y)
+        c, s = math.cos(self.s.lacet), math.sin(self.s.lacet)
+        avant = self.vel.x * c + self.vel.y * s
+        gauche = -self.vel.x * s + self.vel.y * c
+        return quat_lacet(self.s.lacet, tangage=0.2 * avant, roulis=-0.2 * gauche)
 
     def observation(self):
         connecte = not (self.s.coupure_liaison_a is not None and self.t >= self.s.coupure_liaison_a)
-        dispo = [me for (td, me) in self.mesures if td <= self.t]
+        mesures = {}
+        for td, i, me in self.mesures:
+            if td <= self.t:
+                mesures[i] = me
         tension = self.s.tension
         if self.s.batterie_faible_a is not None and self.t >= self.s.batterie_faible_a:
             tension = 3.4
@@ -64,7 +77,7 @@ class Simulateur:
             t=self.t, connecte=connecte, arme=self.arme, mode=self.mode,
             position=self.pos if self.origine else None, vitesse=self.vel,
             attitude=self.attitude(), hauteur_telemetre=hauteur, tension_element=tension,
-            origine_recue=self.origine, demarrage=True, mesure=dispo[-1] if dispo else None)
+            origine_recue=self.origine, demarrage=True, mesures=mesures)
 
     def appliquer(self, c):
         self.commandes.append((self.t, c))
@@ -87,17 +100,26 @@ class Simulateur:
         elif isinstance(c, m.ConsigneVitesse):
             self.consigne_vit, self.consigne_pos = Vecteur(c.vx, c.vy, c.vz), None
             self.t_consigne_vit = self.t
+        elif isinstance(c, m.Pince):
+            if c.lacher:
+                self.largages.append((self.pos.x, self.pos.y, self.pos.z))
+                self.pince_serree = False
+            else:
+                self.pince_serree = True
+        elif isinstance(c, m.SuivreCible):
+            self.id_suivi = c.ident
 
-    def cible_vue(self):
-        if not self.s.cible_visible or self.pos.z < 0.25:
-            return None
-        v = mesure_simulee(self.s.cible, self.pos, self.attitude(), self.s.position_camera)
-        if v is None:
-            return None
-        rayon = v - self.s.position_camera
-        if math.atan2(rayon.norme_horizontale(), -rayon.z) > self.s.demi_champ:
-            return None
-        return Vecteur(v.x + random.gauss(0, self.s.bruit), v.y + random.gauss(0, self.s.bruit), v.z)
+    def vues(self):
+        if not self.s.visibles or self.pos.z < 0.25:
+            return {}
+        resultat = {}
+        for i, cible in self.aruco.items():
+            v = mesure_simulee(cible, self.pos, self.attitude(), self.s.position_camera)
+            if v is None or not dans_le_champ(v - self.s.position_camera, 51, 33.5):
+                continue
+            resultat[i] = Vecteur(v.x + random.gauss(0, self.s.bruit),
+                                  v.y + random.gauss(0, self.s.bruit), v.z)
+        return resultat
 
     def dynamique(self, dt):
         if not self.arme:
@@ -114,19 +136,17 @@ class Simulateur:
                 voulu = Vecteur(0, 0, 0)
         elif self.mode == "LAND":
             vx = vy = 0.0
-            if self.r.methode == "A":
-                # Émulation grossière du Precision Landing : rejoint la dernière cible vue.
-                dispo = [me for (td, me) in self.mesures if td <= self.t and self.t - me.t_capture < 1.0]
-                if dispo:
-                    from droneload_mission.geometrie import ecart_horizontal_enu
-                    ex, ey = ecart_horizontal_enu(dispo[-1].ecart_flu, dispo[-1].attitude,
-                                                  self.s.position_camera)
-                    vx, vy = saturer(0.8 * ex, 0.8 * ey, 0.5)
+            # Émulation grossière du precision landing : rejoint la dernière mesure relayée.
+            dispo = [me for (td, i, me) in self.mesures
+                     if i == self.id_suivi and td <= self.t and self.t - me.t_capture < 1.0]
+            if dispo:
+                ex, ey = ecart_horizontal_enu(dispo[-1].ecart_flu, dispo[-1].attitude,
+                                              self.s.position_camera)
+                vx, vy = saturer(0.8 * ex, 0.8 * ey, 0.5)
             voulu = Vecteur(vx, vy, -0.5 if self.pos.z > 1.0 else -0.3)
         else:                                 # mode du pilote : on s'arrête
             voulu = Vecteur(0, 0, 0)
-        # Réponse du premier ordre, constante de temps 0,3 s.
-        a = min(1.0, dt / 0.3)
+        a = min(1.0, dt / 0.3)                # premier ordre, constante de temps 0,3 s
         self.vel = self.vel + (voulu - self.vel) * a
         self.pos = self.pos + self.vel * dt
         if self.pos.z <= 0.0:
@@ -134,19 +154,19 @@ class Simulateur:
             if self.mode == "LAND" or self.vel.z < 0:
                 self.arme = False
 
-    def executer(self, duree=200.0, dt=0.05):
+    def executer(self, duree=300.0, dt=0.05):
         while self.t < duree and self.machine.etat not in m.FINAUX:
             if self.s.mode_pilote_a is not None and self.t >= self.s.mode_pilote_a and self.arme:
                 self.mode = "LOITER"
-            v = self.cible_vue()
-            if v is not None:
-                self.mesures.append((self.t + self.s.latence, m.Mesure(v, self.t, self.attitude())))
-                self.mesures = self.mesures[-20:]
+            for i, v in self.vues().items():
+                self.mesures.append((self.t + self.s.latence, i, m.Mesure(v, self.t, self.attitude())))
+            self.mesures = self.mesures[-40:]
             for c in self.machine.pas(self.observation()):
                 self.appliquer(c)
             self.dynamique(dt)
             self.t += dt
         return self
 
-    def erreur_pose(self):
-        return math.hypot(self.pos.x - self.s.cible.x, self.pos.y - self.s.cible.y)
+    def erreur(self, ident, point=None):
+        x, y = (self.pos.x, self.pos.y) if point is None else point[:2]
+        return math.hypot(x - self.aruco[ident].x, y - self.aruco[ident].y)
