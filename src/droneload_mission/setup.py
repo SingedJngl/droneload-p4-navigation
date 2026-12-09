@@ -26,6 +26,7 @@ setup(
             "mission = droneload_mission.mission_node:main",
             "vision = droneload_mission.vision_node:main",
             "vision_simulee = droneload_mission.vision_simulee_node:main",
+            "calibrer_camera = droneload_mission.calibration_camera:main",
         ],
     },
 )

@@ -13,7 +13,9 @@
     largeur: 1536                     # [P] mode 16:9 de l'IMX708, à fixer avec P3
     hauteur_px: 864
     cadence_hz: 15.0                  # [P]
-    fichier_calibration: ""           # chemin du .yaml de la calibration au damier (P3-04)
+    taille_capteur: [2304, 1296]      # [D] mode binning 2×2 plein champ ; 1536×864 natif = recadré
+    position_lentille: 0.8            # [P] dioptries, mise au point fixe (~1,25 m). Même valeur qu'à la calibration
+    fichier_calibration: ""           # chemin du .yaml produit par calibrer_camera (P3-04)
     champ_horizontal_deg: 102.0       # secours sans calibration (fiche Raspberry Pi)
     rotation_image_deg: 0.0           # [P] 0 = haut de l'image vers l'avant du drone, à vérifier
     dictionnaire: DICT_4X4_50         # [R]

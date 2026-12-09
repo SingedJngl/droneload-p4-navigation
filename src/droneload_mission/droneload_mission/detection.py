@@ -10,6 +10,8 @@ from typing import List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from .calibration_camera import normaliser as normaliser_calibre
+
 
 @dataclass
 class Intrinseques:
@@ -54,12 +56,11 @@ class Intrinseques:
 
     def normaliser(self, points_px):
         """Pixels (N × 2) → coordonnées normalisées corrigées de la distorsion (N × 2)."""
-        pts = np.asarray(points_px, dtype=np.float64).reshape(-1, 1, 2)
-        if self.modele == "equidistant":
-            sortie = cv2.fisheye.undistortPoints(pts, self.K, self.D[:4])
-        else:
-            sortie = cv2.undistortPoints(pts, self.K, self.D)
-        return sortie.reshape(-1, 2)
+        if not self.calibree:
+            pts = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
+            return (pts - self.K[:2, 2]) / np.diag(self.K)[:2]
+        # Itérations poussées : les 5 d'OpenCV par défaut ne suffisent pas au bord du grand angle.
+        return normaliser_calibre(points_px, self.K, self.D, self.modele)
 
 
 @dataclass

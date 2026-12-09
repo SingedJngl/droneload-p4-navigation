@@ -42,6 +42,9 @@ class NoeudVision(Node):
         self.hauteur_px = p("hauteur_px", 864).value
         self.cadence = p("cadence_hz", 15.0).value
         fichier_calib = p("fichier_calibration", "").value
+        # Mode capteur et mise au point : identiques à ceux de la calibration (calibrer_camera).
+        self.taille_capteur = [int(v) for v in p("taille_capteur", [2304, 1296]).value]
+        self.position_lentille = p("position_lentille", 0.8).value
         champ = p("champ_horizontal_deg", 102.0).value
         self.rotation_image = p("rotation_image_deg", 0.0).value
         pos = p("position_camera", [0.0, 0.0, 0.0]).value
@@ -53,8 +56,16 @@ class NoeudVision(Node):
 
         if fichier_calib:
             with open(fichier_calib, encoding="utf-8") as f:
-                intr = Intrinseques.depuis_yaml(yaml.safe_load(f))
+                donnees = yaml.safe_load(f)
+            intr = Intrinseques.depuis_yaml(donnees)
             intr = intr.mettre_a_l_echelle(self.largeur, self.hauteur_px)
+            capture = (donnees.get("droneload") or {}).get("capture") or {}
+            if self.source == "picamera2" and capture.get("mode_capteur") not in (None, self.taille_capteur):
+                self.get_logger().error(
+                    f"Calibration faite en mode capteur {capture['mode_capteur']}, vision en "
+                    f"{self.taille_capteur} : le champ diffère, l'écart en mètres sera faux.")
+            self.get_logger().info(
+                f"Calibration {intr.modele} chargée, fx = {intr.K[0, 0]:.1f} px")
         else:
             self.get_logger().warning(
                 "Pas de fichier de calibration : sténopé déduit du champ, sans distorsion. "
@@ -107,9 +118,18 @@ class NoeudVision(Node):
         if self.source == "picamera2":
             from picamera2 import Picamera2
             cam = Picamera2()
+            controles = {"FrameRate": float(self.cadence)}
+            if "LensPosition" in cam.camera_controls:
+                # Mise au point fixe : l'autofocus déplacerait la focale calibrée.
+                from libcamera import controls
+                controles.update(AfMode=controls.AfModeEnum.Manual,
+                                 LensPosition=float(self.position_lentille))
+            # Mode capteur imposé : sans lui, libcamera prend le mode 1536 × 864 de l'IMX708,
+            # recadré au centre du capteur (2/3 du champ seulement).
             config = cam.create_video_configuration(
                 main={"size": (self.largeur, self.hauteur_px), "format": "RGB888"},
-                controls={"FrameRate": float(self.cadence)})
+                raw={"size": tuple(self.taille_capteur)},
+                controls=controles)
             cam.configure(config)
             cam.start()
             try:

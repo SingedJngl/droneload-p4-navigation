@@ -76,6 +76,23 @@ Suivi pendant le vol : `/mission/etat` et `/vision/etat`. Atterrissage sur place
 
 **Picamera2 sous Ubuntu 24.04 : à vérifier.** Picamera2 et la version de libcamera pour le Pi 5 sont fournies par Raspberry Pi OS, pas par Ubuntu. Si P3 a déjà une capture qui marche, publier l'image en `sensor_msgs/Image` et lancer `source:=ros`.
 
+## Calibration de la caméra (P3-04)
+
+Programme `calibrer_camera`, sans ROS, à lancer sur le Pi avec la caméra montée sur le drone. Damier par défaut : 9 × 6 coins intérieurs, cases de 35 mm (`--colonnes`, `--lignes`, `--cote` sinon).
+
+```bash
+ros2 run droneload_mission calibrer_camera capturer --dossier ~/calib_imx708     # ou python3 -m droneload_mission.calibration_camera
+ros2 run droneload_mission calibrer_camera calibrer --dossier ~/calib_imx708
+ros2 run droneload_mission calibrer_camera verifier --calibration ~/calib_imx708/calibration.yaml --aruco 0.20
+ros2 launch droneload_mission drone.launch.py fichier_calibration:=$HOME/calib_imx708/calibration.yaml
+```
+
+- **Capture.** Même résolution (1536 × 864), même mode capteur (2304 × 1296, plein champ) et même mise au point fixe (`position_lentille`) que `/vision`. Une image est prise quand le damier reste immobile dans une position nouvelle. Viser 40 vues, damier entre 0,6 et 1,5 m, dans les quatre coins et les bords de l'image, incliné jusqu'à 40°. Le damier doit être plat (collé sur un carton rigide).
+- **Calcul.** Trois modèles : `plumb_bob` (standard, 5 coefficients), `rational_polynomial` (8) et `equidistant` (fisheye). Le choix se fait sur l'erreur de reprojection de vues exclues du calcul (validation croisée), pas sur l'erreur d'apprentissage, qui favorise toujours le modèle le plus riche. Le plus simple l'emporte à 5 % près. Cible : moins de 0,5 px.
+- **Sortie.** `calibration.yaml` au format camera_info, plus une image de contrôle (les lignes du damier redressé doivent être droites).
+- **Vérification.** `verifier` donne la distance caméra → damier ou ArUco, à comparer au mètre ruban.
+- Changer `largeur`, `taille_capteur` ou `position_lentille` impose de recalibrer. `/vision` signale un mode capteur différent de celui de la calibration.
+
 ## En SITL
 
 ArduPilot à part, comme dans `sitl/README.md` (SITL sans Gazebo, `config/sitl_sans_gps.parm`), puis :
@@ -98,7 +115,7 @@ cd src/droneload_mission && python3 -m pytest -q test/
 
 1. `position_camera` sur le drone (centre du châssis → centre de l'objectif).
 2. `rotation_image_deg` : poser l'ArUco devant le drone, lire `/vision/etat`. « avant +… cm » doit être positif. Sinon, tourner de 90° en 90° jusqu'à ce que ce soit vrai.
-3. Calibration au damier de P3, au format camera_info (`fichier_calibration`). Sans elle, la distorsion du grand angle fausse l'écart au bord de l'image, là où la recherche voit les ArUco en premier.
+3. Calibration au damier (`calibrer_camera`, section plus haut), passée en `fichier_calibration`. Sans elle, la distorsion du grand angle fausse l'écart au bord de l'image, là où la recherche voit les ArUco en premier.
 4. Le topic du télémètre : `ros2 topic list | grep distance_sensor`. Sans lui, la vision prend la hauteur par la taille de l'ArUco (`taille_marqueur` = vraie taille imprimée).
 5. `/mavros/landing_target/raw` existe (méthode A).
 6. `PLND_LAG` : la latence de la vision, lue dans les logs de `/vision` (médiane de détection, toutes les 5 s).
