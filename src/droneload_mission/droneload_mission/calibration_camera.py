@@ -209,12 +209,12 @@ def erreur_rms(objp, liste_coins, K, D, rvecs, tvecs, modele):
     return math.sqrt(tout.mean())
 
 
-def pose(objp, coins, K, D, modele):
+def pose(objp, coins, K, D, modele, methode=cv2.SOLVEPNP_ITERATIVE):
     """Pose du damier (ou de l'ArUco) par PnP sur les points normalisés. Valable pour les
-    trois modèles, sans dépendre de cv2.fisheye.solvePnP (absent d'OpenCV 4.6)."""
+    trois modèles, sans dépendre de cv2.fisheye.solvePnP (absent d'OpenCV 4.6).
+    Pour un ArUco : methode=cv2.SOLVEPNP_IPPE_SQUARE, coins dans l'ordre d'OpenCV."""
     norm = normaliser(coins, K, D, modele)
-    ok, rvec, tvec = cv2.solvePnP(objp.astype(np.float64), norm, np.eye(3), None,
-                                  flags=cv2.SOLVEPNP_ITERATIVE)
+    ok, rvec, tvec = cv2.solvePnP(objp.astype(np.float64), norm, np.eye(3), None, flags=methode)
     return ok, rvec, tvec
 
 
@@ -520,7 +520,7 @@ def cmd_verifier(a):
             if a.aruco:
                 coins, ids, _ = detecter(gris)
                 for c, i in zip(coins or [], [] if ids is None else ids.ravel()):
-                    ok, r, t = pose(obj_aruco, c.reshape(-1, 2), K, D, modele)
+                    ok, r, t = pose(obj_aruco, c.reshape(-1, 2), K, D, modele, cv2.SOLVEPNP_IPPE_SQUARE)
                     if ok:
                         mesures.append((f"ArUco {i}", t.ravel()))
             else:
