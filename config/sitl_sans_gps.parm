@@ -1,0 +1,31 @@
+# SITL sans GPS : optical flow et télémètre simulés, EKF3 sur le flow.
+# Chargé par : sim_vehicle.py -v ArduCopter -f X -w --add-param-file=config/sitl_sans_gps.parm
+# Valeurs reprises des essais automatiques d'ArduPilot (Tools/autotest, tag Copter-4.7.2,
+# OpticalFlowLimits) ; elles ne décrivent pas le drone réel.
+SIM_GPS1_ENABLE 0
+GPS1_TYPE 0
+SIM_TERRAIN 0
+SIM_FLOW_ENABLE 1
+FLOW_TYPE 10
+RNGFND1_TYPE 1
+RNGFND1_MIN 0
+RNGFND1_MAX 40
+RNGFND1_SCALING 12.12
+RNGFND1_PIN 0
+EK3_SRC1_POSXY 0
+EK3_SRC1_VELXY 5
+EK3_SRC1_VELZ 0
+# Precision Landing par LANDING_TARGET (méthode A), mêmes valeurs que config/drone/precland.parm.
+PLND_ENABLED 1
+PLND_TYPE 1
+PLND_EST_TYPE 1
+PLND_LAG 0.1
+# Largueur sur SERVO5, comme sur le drone (config/drone/largueur.parm), avec la pince simulée.
+SERVO5_FUNCTION 28
+GRIP_ENABLE 1
+GRIP_TYPE 1
+GRIP_GRAB 1900
+GRIP_RELEASE 1100
+GRIP_NEUTRAL 1900
+SIM_GRPS_ENABLE 1
+SIM_GRPS_PIN 5

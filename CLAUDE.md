@@ -22,8 +22,17 @@ Pôle P4 de l'équipe ECE Paris au concours DroneLoad 2027 (Planète Sciences, C
 
 - Le terrain du règlement V0.1 existe en simulation Gazebo (`sitl/gazebo/`, procédure et état des essais dans `sitl/README.md`). Les cotes sont dans `sitl/gazebo/terrain.yaml`, seul fichier à modifier ; le monde est généré.
 - `sitl/gazebo/vol_demo.py` est testé en SITL. C'est un vol par points connus d'avance, sans vision ni machine à états. Ce n'est pas la mission.
-- Le paquet `droneload_mission` n'est pas dans le dépôt. `config/sitl_sans_gps.parm` non plus : la navigation sans GPS n'a pas été simulée depuis ce dépôt.
 - Le drone n'a pas volé.
+
+## État au 09/12/2026
+
+- Objectif du rendu PPE : centrage sur l'ArUco 0 et posé, en autonome.
+- Deux missions de démonstration (09/12) : 1, posé sur l'ArUco 0 ; 2, largage sur l'ArUco 1 à 1,0 m puis posé sur l'ArUco 0. Décollage à 1,5 m, ArUco entre 1 et 2 m devant le nez.
+- Paquet `src/droneload_mission` : `/vision`, `/mission`, vision simulée, launch files. Logique testée hors ROS et en SITL sans GPS par `sitl/banc_sitl.py`. **Nœuds ROS jamais lancés.**
+- Servo du largueur sur MAIN 5 (SERVO5), décidé le 09/12 : `config/drone/largueur.parm`, PWM à mesurer.
+- `config/sitl_sans_gps.parm` existe. `config/drone/precland.parm` est proposé.
+- Écart avec `architecture/architecture.md` : elle indique le servo sur SERVO9. La décision du 09/12 (MAIN 5) est plus récente ; l'architecture reste à corriger par l'équipe.
+- Le drone vole en LOITER sur flow : stationnaire validé (P2-05), annoncé le 09/12.
 
 ## Règles
 

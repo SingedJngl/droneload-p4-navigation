@@ -1,0 +1,5 @@
+# Surcharges des réglages MAVROS d'ArduPilot (apm_config.yaml), chargées après eux.
+/**/landing_target:
+  ros__parameters:
+    listen_lt: true     # active /mavros/landing_target/raw, relayé en LANDING_TARGET (méthode A)
+    tf.send: false

@@ -1,0 +1,16 @@
+# Precision Landing par LANDING_TARGET pour le drone réel (méthode A de droneload_mission).
+# Statut : PROPOSÉ. Testé en SITL le 09/12/2026 (même jeu de valeurs), jamais en vol.
+# Charger dans Mission Planner (Config > Full Parameter List > Load from file), puis redémarrer :
+# PLND_LAG demande un redémarrage.
+PLND_ENABLED 1
+PLND_TYPE 1
+# Filtre de Kalman (valeur par défaut) : lisse le bruit de la vision avec les accéléromètres.
+PLND_EST_TYPE 1
+# Latence de la vision, de la capture à la réception par la Pixhawk. 0,1 s est une estimation :
+# la remplacer par la mesure (médiane de détection dans les logs de /vision + transport).
+PLND_LAG 0.1
+# La position de la caméra est déjà incluse dans /vision/cible : ne pas la redonner ici.
+PLND_CAM_POS_X 0
+PLND_CAM_POS_Y 0
+PLND_CAM_POS_Z 0
+PLND_YAW_ALIGN 0
