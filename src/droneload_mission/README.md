@@ -78,7 +78,7 @@ Suivi pendant le vol : `/mission/etat` et `/vision/etat`. Atterrissage sur place
 
 ## Calibration de la caméra (P3-04)
 
-Programme `calibrer_camera`, sans ROS, à lancer sur le Pi avec la caméra montée sur le drone. Damier par défaut : 9 × 6 coins intérieurs, cases de 35 mm (`--colonnes`, `--lignes`, `--cote` sinon).
+Programme `calibrer_camera`, sans ROS, à lancer sur le Pi avec la caméra montée sur le drone. Damier par défaut : 9 × 6 coins intérieurs, cases de 34 mm (`--colonnes`, `--lignes`, `--cote` sinon).
 
 ```bash
 ros2 run droneload_mission calibrer_camera capturer --dossier ~/calib_imx708     # ou python3 -m droneload_mission.calibration_camera

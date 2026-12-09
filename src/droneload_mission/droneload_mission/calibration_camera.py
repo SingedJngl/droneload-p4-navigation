@@ -548,7 +548,7 @@ def main(argv=None):
     def damier(sp):
         sp.add_argument("--colonnes", type=int, default=9, help="coins intérieurs par ligne (défaut 9)")
         sp.add_argument("--lignes", type=int, default=6, help="coins intérieurs par colonne (défaut 6)")
-        sp.add_argument("--cote", type=float, default=0.035, help="côté d'une case en m (défaut 0,035)")
+        sp.add_argument("--cote", type=float, default=0.034, help="côté d'une case en m (défaut 0,034)")
 
     def camera(sp):
         sp.add_argument("--source", choices=["picamera2", "v4l2"], default="picamera2")
