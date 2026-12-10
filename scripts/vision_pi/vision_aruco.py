@@ -11,6 +11,7 @@ trois corrections :
   - mode capteur plein champ 2304 × 1296 imposé, comme pendant la calibration.
 
     python3 vision_aruco.py --calibration ~/calib_imx708/calibration.yaml --taille 0.20
+    python3 vision_aruco.py --calibration ... --taille 0.228                 # ArUco de test
     python3 vision_aruco.py --calibration ... --taille 0.20 --sans-ecran     # en SSH
 """
 
@@ -28,13 +29,31 @@ LORES_L, LORES_H = 1536, 864           # flux réduit : détection et affichage
 ECHELLE = LARGEUR / LORES_L
 
 
+def creer_detecteur(dico):
+    """Détecteur ArUco pour OpenCV 4.6 (apt d'Ubuntu 24.04) comme pour 4.7 et plus.
+
+    Raison : sous 4.6, ArucoDetector n'existe pas, et régler un champ d'un
+    DetectorParameters() construit directement plante le programme (erreur de segmentation).
+    """
+    recent = hasattr(cv2.aruco, "ArucoDetector")          # OpenCV ≥ 4.7
+    params = cv2.aruco.DetectorParameters() if recent else cv2.aruco.DetectorParameters_create()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
+    params.adaptiveThreshWinSizeMin, params.adaptiveThreshWinSizeMax = 3, 33
+    params.adaptiveThreshWinSizeStep = 10
+    params.minMarkerPerimeterRate = 0.015
+    if recent:
+        return cv2.aruco.ArucoDetector(dico, params).detectMarkers
+    return lambda image: cv2.aruco.detectMarkers(image, dico, parameters=params)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--calibration", required=True, help="calibration.yaml de calibrer_camera.py")
     p.add_argument("--taille", type=float, required=True,
                    help="côté du carré NOIR de l'ArUco en m, mesuré à la règle sur l'impression")
     p.add_argument("--dictionnaire", default="DICT_4X4_50")
-    p.add_argument("--exposition-us", type=int, default=4000, help="0 = automatique")
+    p.add_argument("--exposition-us", type=int, default=10000,
+                   help="0 = automatique. 10 ms couvre une période du scintillement à 100 Hz (mesure du 10/12)")
     p.add_argument("--cadence", type=float, default=30.0)
     p.add_argument("--sans-ecran", action="store_true")
     p.add_argument("--toutes", type=int, default=10, help="afficher 1 mesure sur N dans le terminal")
@@ -67,19 +86,20 @@ def main():
         ctrl.update(AfMode=controls.AfModeEnum.Manual, LensPosition=float(lentille))
     if a.exposition_us:
         ctrl["ExposureTime"] = a.exposition_us
+        if "ExposureTimeMode" in cam.camera_controls:
+            # libcamera 0.5 et plus ignore ExposureTime tant que ExposureTimeMode reste en automatique.
+            enum_expo = getattr(controls, "ExposureTimeModeEnum", None)
+            ctrl["ExposureTimeMode"] = getattr(enum_expo, "Manual", 1)
     cam.set_controls(ctrl)
     cam.start()
     time.sleep(0.5)
+    meta = cam.capture_metadata()
     print("Mode capteur utilisé :", cam.camera_configuration()["raw"]["size"],
-          "ScalerCrop :", cam.capture_metadata().get("ScalerCrop"))
+          "ScalerCrop :", meta.get("ScalerCrop"),
+          "ExposureTime :", meta.get("ExposureTime"), "µs, AnalogueGain :", meta.get("AnalogueGain"))
 
     dico = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, a.dictionnaire))
-    params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
-    params.adaptiveThreshWinSizeMin, params.adaptiveThreshWinSizeMax = 3, 33
-    params.adaptiveThreshWinSizeStep = 10
-    params.minMarkerPerimeterRate = 0.015
-    detecteur = cv2.aruco.ArucoDetector(dico, params)
+    detecter = creer_detecteur(dico)
     fen = max(3, int(round(3 * ECHELLE)))
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
     d = a.taille / 2
@@ -93,7 +113,7 @@ def main():
             gris = req.make_array("main")[:HAUTEUR, :LARGEUR]
             gris_lo = req.make_array("lores")[:LORES_H, :LORES_L]
             req.release()
-            coins, ids, _ = detecteur.detectMarkers(gris_lo)
+            coins, ids, _ = detecter(gris_lo)
             ecran = None if a.sans_ecran else cv2.cvtColor(gris_lo, cv2.COLOR_GRAY2BGR)
             if ids is not None:
                 if ecran is not None:
@@ -127,7 +147,8 @@ def main():
         pass
     finally:
         cam.stop()
-        cv2.destroyAllWindows()
+        if not a.sans_ecran:      # sans écran, OpenCV « headless » lève une erreur ici
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
