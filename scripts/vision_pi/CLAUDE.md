@@ -27,11 +27,11 @@ Produire `calibration.yaml` (focale, centre optique, distorsion), valide pour la
 ## Mesures fixées par Tom (09/12/2026)
 
 - Damier : **9 × 6 coins intérieurs** (10 × 7 cases), **cases de 34 mm** (défaut de `--cote`).
-- ArUco 0 et 1 de test : **carré noir de 38 mm** (`--taille 0.038`). Les ArUco du règlement font 20 cm. Le damier et l'ArUco ne se mélangent jamais : le damier calibre la caméra, la taille de l'ArUco donne la distance.
+- ArUco 0 et 1 de test : 6 cases de 38 mm, **carré noir de 228 mm** (23 cm, confirmé par Tom le 10/12), `--taille 0.228`. 38 mm est le côté d'une case, pas du marqueur. Les ArUco du règlement font 20 cm. Le damier et l'ArUco ne se mélangent jamais : le damier calibre la caméra, la taille de l'ArUco donne la distance.
 
 ## Pièges déjà trouvés
 
-1. **Programme d'Alvaro** : `FOCAL_PX_FULL = 3386`, focale de la Camera Module 3 *standard* (4,74 mm). La Wide vaut ≈ 1 964 px à 4 608 px de large. Il déclarait aussi des ArUco de 10 cm (réels : 38 mm), sans distorsion, avec l'autofocus continu. La touche « c » recalibrait la focale sur un marqueur supposé à 168 cm et de 10 cm : les deux erreurs se compensent sur l'axe seulement.
+1. **Programme d'Alvaro** : `FOCAL_PX_FULL = 3386`, focale de la Camera Module 3 *standard* (4,74 mm). La Wide vaut ≈ 1 964 px à 4 608 px de large. Il déclarait aussi des ArUco de 10 cm (réels : 228 mm), sans distorsion, avec l'autofocus continu. La touche « c » recalibrait la focale sur un marqueur supposé à 168 cm et de 10 cm : les deux erreurs se compensent sur l'axe seulement.
 2. **Damier posé à plat** : sans vues inclinées, focale et distance se compensent. L'erreur de reprojection reste faible, mais fx est fausse (synthétique : 694 et 838 px au lieu de 655). Corrigé : `capturer` exige 15 vues inclinées de plus de 20° ; `calibrer` refuse d'écrire avec moins de 5 vues inclinées ou fx à plus de 10 % de la fiche (`--forcer` pour passer outre, à éviter).
 3. **« Damier non vu » à 1 m** : le pré-test `CALIB_CB_FAST_CHECK` rejetait un damier visible. Corrigé (`findChessboardCornersSB` à demi-résolution). Le damier doit être entier dans l'image et entouré d'une marge blanche.
 4. **102° contre 120°** : 120° est la diagonale.
@@ -53,7 +53,7 @@ Produire `calibration.yaml` (focale, centre optique, distorsion), valide pour la
 - Validation croisée < 0,5 px.
 - Au moins 5 vues inclinées de plus de 20° (15 visées) et les quatre coins de l'image couverts.
 - fx à moins de 10 % de 655 px (à 1536 px), champ horizontal calculé proche de 102°.
-- Distance au damier à ± 1 % du mètre ruban. Distance à l'ArUco à ± 3 cm de 1,80 m avec un marqueur de 20 cm ; quelques cm de bruit de plus avec 38 mm (≈ 21 px de côté à 1,80 m).
+- Distance au damier à ± 1 % du mètre ruban. Distance à l'ArUco à ± 3 cm de 1,80 m avec un marqueur de 20 cm ; le marqueur de test de 228 mm donne une précision comparable.
 
 ## Rapport de fin de projet
 
