@@ -87,8 +87,9 @@ class NoeudVision(Node):
             # Arrêt franc : sur le grand angle réel, le sténopé de secours se trompe d'environ
             # 8 cm à 1,5 m, et rien ne le signale en vol.
             raise ErreurVision(
-                "fichier_calibration manquant. Relancer avec "
-                "fichier_calibration:=/chemin/calibration_imx708_2026-12-09.yaml")
+                "fichier_calibration manquant. Avec ros2 launch : "
+                "fichier_calibration:=/chemin/calibration_imx708_2026-12-09.yaml ; avec ros2 run : "
+                "--ros-args -p fichier_calibration:=/chemin/calibration_imx708_2026-12-09.yaml")
         else:
             self.get_logger().warning(
                 "Pas de fichier de calibration : sténopé déduit du champ, sans distorsion. "
