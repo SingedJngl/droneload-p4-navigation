@@ -67,8 +67,11 @@ def generate_launch_description():
             package="droneload_mission", executable="vision", name="vision", output="screen",
             condition=LaunchConfigurationEquals("vision", "gazebo"),
             # Caméra Gazebo : sténopé parfait, haut de l'image vers l'avant, 1536 × 864, 102°.
+            # Sa pose vient de sitl/gazebo/terrain.yaml (drone.camera.position), pas du drone réel :
+            # mission.yaml porte la caméra réelle (13 cm, -90°), qui fausserait la mesure ici.
             parameters=[reglages, {"source": "ros", "topic_image": "/camera/image",
-                                   "source_hauteur": "aruco"}],
+                                   "source_hauteur": "aruco", "rotation_image_deg": 0.0,
+                                   "position_camera": [0.10, 0.0, -0.07]}],
         ),
         Node(
             package="droneload_mission", executable="mission", name="mission", output="screen",

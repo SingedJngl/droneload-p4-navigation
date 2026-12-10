@@ -19,7 +19,10 @@
     exposition_us: 10000              # [D] 10/12 : 4 ms scintille sous l'éclairage à 50 Hz, 10 ms net (mesures P3). 0 = automatique
     fichier_calibration: ""           # chemin du .yaml produit par calibrer_camera (P3-04)
     champ_horizontal_deg: 102.0       # secours sans calibration (fiche Raspberry Pi)
-    rotation_image_deg: 0.0           # [P] 0 = haut de l'image vers l'avant du drone, à vérifier
+    # Angle de l'avant du drone au haut de l'image, positif dans le sens horaire vu du dessus.
+    # -90 = haut de l'image vers la gauche du drone. Constaté par Tom le 10/12 ; à confirmer sur deux axes
+    # avant le vol (README, contrôle n° 2), car une erreur de signe éloigne le drone de la cible.
+    rotation_image_deg: -90.0         # [M] 10/12
     dictionnaire: DICT_4X4_50         # [R]
     ids_acceptes: [0, 1]              # [D] 09/12 : 0 posé, 1 largage (mission 2)
     taille_marqueur: 0.20             # [R] côté en m, sert au secours de la hauteur
