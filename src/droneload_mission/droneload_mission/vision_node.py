@@ -10,9 +10,14 @@ Sources d'image (paramètre `source`) :
 - `picamera2` : Camera Module 3 sur le Pi 5, sans ROS entre la caméra et la détection ;
 - `ros` : topic sensor_msgs/Image (caméra Gazebo `/camera/image`) ;
 - `v4l2` : webcam ou caméra exposée en /dev/videoN, pour les essais sur PC.
+
+Démarrage et pannes (contrat v4) : avec la caméra du Pi, pas de démarrage sans la bonne
+calibration ; si la caméra ne répond pas, « ERREUR caméra » sur `/vision/etat`, puis arrêt
+du nœud avec le code 1. Le reste du lancement continue.
 """
 
 import math
+import sys
 import threading
 import time
 
@@ -21,6 +26,8 @@ import rclpy
 import yaml
 from geometry_msgs.msg import PointStamped
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
+from rclpy.logging import get_logger
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -29,6 +36,10 @@ from std_msgs.msg import String
 
 from .detection import DetecteurAruco, Intrinseques, annoter
 from .geometrie import Vecteur, ecart_flu
+
+
+class ErreurVision(RuntimeError):
+    """Panne qui interdit de continuer : sans vision valable, le nœud s'arrête (contrat v4)."""
 
 
 class NoeudVision(Node):
@@ -45,6 +56,9 @@ class NoeudVision(Node):
         # Mode capteur et mise au point : identiques à ceux de la calibration (calibrer_camera).
         self.taille_capteur = [int(v) for v in p("taille_capteur", [2304, 1296]).value]
         self.position_lentille = p("position_lentille", 0.8).value
+        # Exposition fixe en µs, 0 = automatique. 10 ms validés le 10/12 : à 4 ms l'éclairage
+        # à 50 Hz scintille, et l'automatique monte à 20 ms en salle (flou de bougé en vol).
+        self.exposition_us = int(p("exposition_us", 10000).value)
         champ = p("champ_horizontal_deg", 102.0).value
         self.rotation_image = p("rotation_image_deg", 0.0).value
         pos = p("position_camera", [0.0, 0.0, 0.0]).value
@@ -54,18 +68,27 @@ class NoeudVision(Node):
         self.decalage_hauteur = p("decalage_hauteur_camera", 0.0).value
         self.cadence_image = p("cadence_image_annotee_hz", 5.0).value
 
+        self.erreur_fatale = None        # texte de la panne de caméra, lu par _surveiller
+        self.meta_capture = None         # (ExposureTime en µs, AnalogueGain) de la dernière image
         if fichier_calib:
-            with open(fichier_calib, encoding="utf-8") as f:
-                donnees = yaml.safe_load(f)
+            try:
+                with open(fichier_calib, encoding="utf-8") as f:
+                    donnees = yaml.safe_load(f)
+            except OSError as e:
+                raise ErreurVision(f"fichier de calibration illisible : {fichier_calib} ({e})") from e
             intr = Intrinseques.depuis_yaml(donnees)
             intr = intr.mettre_a_l_echelle(self.largeur, self.hauteur_px)
             capture = (donnees.get("droneload") or {}).get("capture") or {}
-            if self.source == "picamera2" and capture.get("mode_capteur") not in (None, self.taille_capteur):
-                self.get_logger().error(
-                    f"Calibration faite en mode capteur {capture['mode_capteur']}, vision en "
-                    f"{self.taille_capteur} : le champ diffère, l'écart en mètres sera faux.")
+            if self.source == "picamera2":
+                self._verifier_capture(capture)
             self.get_logger().info(
                 f"Calibration {intr.modele} chargée, fx = {intr.K[0, 0]:.1f} px")
+        elif self.source == "picamera2":
+            # Arrêt franc : sur le grand angle réel, le sténopé de secours se trompe d'environ
+            # 8 cm à 1,5 m, et rien ne le signale en vol.
+            raise ErreurVision(
+                "fichier_calibration manquant. Relancer avec "
+                "fichier_calibration:=/chemin/calibration_imx708_2026-12-09.yaml")
         else:
             self.get_logger().warning(
                 "Pas de fichier de calibration : sténopé déduit du champ, sans distorsion. "
@@ -97,6 +120,7 @@ class NoeudVision(Node):
             self.create_subscription(Image, self.topic_image, self._sur_image_ros,
                                      qos_profile_sensor_data)
         elif self.source in ("picamera2", "v4l2"):
+            self.create_timer(0.5, self._surveiller)
             self._arret = threading.Event()
             self._fil = threading.Thread(target=self._boucle_capture, daemon=True)
             self._fil.start()
@@ -114,52 +138,114 @@ class NoeudVision(Node):
         image = self.pont.imgmsg_to_cv2(msg, desired_encoding="bgr8")
         self.traiter(image, Time.from_msg(msg.header.stamp))
 
+    def _verifier_capture(self, capture):
+        """Refuse une calibration faite dans d'autres conditions : la focale ne vaudrait plus."""
+        if not capture:
+            self.get_logger().warning(
+                "Conditions de capture absentes du fichier de calibration : mode capteur et "
+                "lentille non vérifiés.")
+            return
+        mode = capture.get("mode_capteur")
+        if mode is not None and [int(v) for v in mode] != self.taille_capteur:
+            raise ErreurVision(
+                f"calibration faite en mode capteur {list(mode)}, vision en {self.taille_capteur} : "
+                "le champ diffère, l'écart en mètres serait faux.")
+        lentille = capture.get("position_lentille")
+        if lentille is not None and abs(float(lentille) - float(self.position_lentille)) > 0.01:
+            raise ErreurVision(
+                f"calibration faite avec la lentille à {float(lentille):.2f}, vision à "
+                f"{float(self.position_lentille):.2f} : la focale diffère.")
+
     def _boucle_capture(self):
-        if self.source == "picamera2":
-            from picamera2 import Picamera2
-            cam = Picamera2()
-            controles = {"FrameRate": float(self.cadence)}
-            if "LensPosition" in cam.camera_controls:
-                # Mise au point fixe : l'autofocus déplacerait la focale calibrée.
+        try:
+            if self.source == "picamera2":
+                self._capture_picamera2()
+            else:
+                self._capture_v4l2()
+        except Exception as e:  # noqa: BLE001 — toute panne de capture doit se voir (contrat v4)
+            self._echec(f"ERREUR caméra : {type(e).__name__} : {e}")
+
+    def _controles_picamera2(self, disponibles):
+        controles = {"FrameRate": float(self.cadence)}
+        if "LensPosition" in disponibles:
+            # Mise au point fixe : l'autofocus déplacerait la focale calibrée.
+            from libcamera import controls
+            controles.update(AfMode=controls.AfModeEnum.Manual,
+                             LensPosition=float(self.position_lentille))
+        if self.exposition_us > 0:
+            controles["ExposureTime"] = int(self.exposition_us)
+            if "ExposureTimeMode" in disponibles:
+                # libcamera 0.5 et plus ignore ExposureTime tant que ExposureTimeMode reste en
+                # automatique (1 = Manual).
                 from libcamera import controls
-                controles.update(AfMode=controls.AfModeEnum.Manual,
-                                 LensPosition=float(self.position_lentille))
+                mode = getattr(controls, "ExposureTimeModeEnum", None)
+                controles["ExposureTimeMode"] = getattr(mode, "Manual", 1)
+        return controles
+
+    def _capture_picamera2(self):
+        from picamera2 import Picamera2
+        cam = Picamera2()
+        try:
             # Mode capteur imposé : sans lui, libcamera prend le mode 1536 × 864 de l'IMX708,
             # recadré au centre du capteur (2/3 du champ seulement).
             config = cam.create_video_configuration(
                 main={"size": (self.largeur, self.hauteur_px), "format": "RGB888"},
                 raw={"size": tuple(self.taille_capteur)},
-                controls=controles)
+                controls=self._controles_picamera2(cam.camera_controls))
             cam.configure(config)
             cam.start()
-            try:
-                while not self._arret.is_set() and rclpy.ok():
-                    requete = cam.capture_request()
-                    try:
-                        image = requete.make_array("main")
-                        meta = requete.get_metadata()
-                    finally:
-                        requete.release()
-                    # SensorTimestamp est en ns sur l'horloge monotone du noyau : on le ramène
-                    # à l'horloge ROS pour horodater à la capture, comme le demande le contrat.
-                    age = time.monotonic() - meta.get("SensorTimestamp", time.monotonic_ns()) / 1e9
-                    stamp = self.get_clock().now() - Duration(seconds=max(age, 0.0))
-                    self.traiter(image, stamp)     # RGB888 de Picamera2 = BGR en mémoire
-            finally:
-                cam.stop()
-        else:
-            import cv2
-            cap = cv2.VideoCapture(int(self.indice_v4l2))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.largeur)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.hauteur_px)
+            while not self._arret.is_set() and rclpy.ok():
+                requete = cam.capture_request()
+                try:
+                    image = requete.make_array("main")
+                    meta = requete.get_metadata()
+                finally:
+                    requete.release()
+                self.meta_capture = (meta.get("ExposureTime"), meta.get("AnalogueGain"))
+                # SensorTimestamp est en ns sur l'horloge monotone du noyau : on le ramène
+                # à l'horloge ROS pour horodater à la capture, comme le demande le contrat.
+                age = time.monotonic() - meta.get("SensorTimestamp", time.monotonic_ns()) / 1e9
+                stamp = self.get_clock().now() - Duration(seconds=max(age, 0.0))
+                self.traiter(image, stamp)     # RGB888 de Picamera2 = BGR en mémoire
+        finally:
+            cam.close()
+
+    def _capture_v4l2(self):
+        import cv2
+        cap = cv2.VideoCapture(int(self.indice_v4l2))
+        if not cap.isOpened():
+            raise RuntimeError(f"/dev/video{self.indice_v4l2} ne s'ouvre pas")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.largeur)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.hauteur_px)
+        echecs = 0
+        try:
             while not self._arret.is_set() and rclpy.ok():
                 ok, image = cap.read()
                 stamp = self.get_clock().now()
-                if ok:
-                    if image.shape[1] != self.largeur or image.shape[0] != self.hauteur_px:
-                        image = cv2.resize(image, (self.largeur, self.hauteur_px))
-                    self.traiter(image, stamp)
+                if not ok:
+                    # Pas de boucle à vide : une caméra muette pendant 1 s environ est une panne.
+                    echecs += 1
+                    if echecs >= 30:
+                        raise RuntimeError("plus d'image depuis 1 s environ")
+                    time.sleep(0.033)
+                    continue
+                echecs = 0
+                if image.shape[1] != self.largeur or image.shape[0] != self.hauteur_px:
+                    image = cv2.resize(image, (self.largeur, self.hauteur_px))
+                self.traiter(image, stamp)
+        finally:
             cap.release()
+
+    def _echec(self, texte):
+        """Panne de caméra : la dire au journal et sur /vision/etat, puis arrêter le nœud."""
+        self.erreur_fatale = texte
+        self.get_logger().error(texte)
+        self.pub_texte.publish(String(data=texte))
+
+    def _surveiller(self):
+        # Appelé par l'exécuteur ROS : l'exception remonte jusqu'à main(), qui arrête le nœud.
+        if self.erreur_fatale:
+            raise ErreurVision(self.erreur_fatale)
 
     # ---------------------------------------------------------- traitement
 
@@ -239,9 +325,14 @@ class NoeudVision(Node):
         maintenant = time.monotonic()
         if maintenant - self.t_stats >= 5.0:
             lat = np.array(self.latences) * 1000
-            self.get_logger().info(
-                f"{self.compteur / (maintenant - self.t_stats):.1f} images/s, "
-                f"détection {np.median(lat):.0f} ms (médiane), {lat.max():.0f} ms (max)")
+            texte = (f"{self.compteur / (maintenant - self.t_stats):.1f} images/s, "
+                     f"détection {np.median(lat):.0f} ms (médiane), {lat.max():.0f} ms (max)")
+            if self.meta_capture is not None and self.meta_capture[0] is not None:
+                # Exposition lue sur la caméra : prouve que la consigne est appliquée.
+                texte += f", exposition {self.meta_capture[0]} µs"
+                if self.meta_capture[1] is not None:
+                    texte += f", gain {self.meta_capture[1]:.1f}"
+            self.get_logger().info(texte)
             self.compteur, self.t_stats, self.latences = 0, maintenant, []
 
     def destroy_node(self):
@@ -252,15 +343,24 @@ class NoeudVision(Node):
 
 def main():
     rclpy.init()
-    noeud = NoeudVision()
+    noeud = None
+    code = 0
     try:
+        noeud = NoeudVision()
         rclpy.spin(noeud)
-    except KeyboardInterrupt:
+    except ErreurVision as e:
+        # Arrêt franc (contrat v4) : message en clair dans le terminal du lancement, code 1.
+        get_logger("vision").fatal(f"ARRÊT de /vision : {e}")
+        code = 1
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        noeud.destroy_node()
+        if noeud is not None:
+            noeud.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    if code:
+        sys.exit(code)
 
 
 if __name__ == "__main__":

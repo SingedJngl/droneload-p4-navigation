@@ -30,7 +30,9 @@ def generate_launch_description():
         DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé"),
         DeclareLaunchArgument("methode_pose", default_value="A"),
         DeclareLaunchArgument("source", default_value="picamera2"),
-        DeclareLaunchArgument("fichier_calibration", default_value=""),
+        DeclareLaunchArgument("fichier_calibration", default_value="",
+                              description="calibration de la caméra, obligatoire avec source:=picamera2 "
+                                          "(sinon /vision refuse de démarrer)"),
         DeclareLaunchArgument("avec_mavros", default_value="true"),
         DeclareLaunchArgument("reglages", default_value=os.path.join(paquet, "config", "mission.yaml")),
 
