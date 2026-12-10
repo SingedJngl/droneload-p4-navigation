@@ -47,29 +47,40 @@ logs/       résultats d'essais légers (résumés, figures), jamais les rosbags
 
 ## Démarrage
 
-Prérequis : Ubuntu 24.04 (natif ou WSL2), ROS 2 Jazzy, MAVROS installé par apt, ArduPilot SITL au tag `Copter-4.7.2`.
+Prérequis : Ubuntu 24.04 (natif ou WSL2), ROS 2 Jazzy, MAVROS installé par apt, ArduPilot SITL au tag `Copter-4.7.2`. Liste complète des dépendances, limites connues et précautions : kit de transmission (doc 313 du rendu PPE).
+
+Trois points de départ, du plus simple au plus risqué :
 
 ```bash
 git clone https://github.com/SingedJngl/droneload-p4-navigation.git
 cd droneload-p4-navigation
+
+# 1. Tests hors ROS (machine à états, géométrie, détection, calibration) : 44 tests
+cd src/droneload_mission && python3 -m pytest -q test/ && cd ../..
+
+# 2. Mission en SITL sans GPS, sans ROS (SITL lancé à part, voir sitl/README.md)
+python3 sitl/banc_sitl.py src/droneload_mission --mission 2
+
+# 3. Paquet ROS 2 (jamais lancé à bord au 10/12/2026)
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-La procédure de simulation est dans [`sitl/README.md`](sitl/README.md).
+- Simulation : [`sitl/README.md`](sitl/README.md).
+- Mission, installation sur le Pi, réglages à mesurer avant le premier vol : [`src/droneload_mission/README.md`](src/droneload_mission/README.md).
+- Vision sur le Pi hors ROS, calibration et mesures : dépôt [droneload-p3-vision](https://github.com/SingedJngl/droneload-p3-vision).
 
-## État
+## État au 10/12/2026
 
-Le dépôt est initialisé le 11/11/2026. Le drone n'a pas encore volé.
+| Élément | Niveau de preuve |
+|---|---|
+| Vol manuel et LOITER sur optical flow | testé en vol (08/12) |
+| Missions 1 (posé sur l'ArUco 0) et 2 (largage sur l'ArUco 1 puis posé) | testé en SITL sans GPS, 10/10 chacune (`logs/2026-12-09-campagne-sitl-missions.md`) |
+| Machine à états, géométrie, détection | testé hors ROS |
+| Nœuds `/vision` et `/mission`, MAVROS | écrits, jamais lancés sous ROS 2 |
+| Largueur sur MAIN 5 | monté, testé en SITL seulement |
 
-Au 13/11/2026, le terrain du règlement 2027 existe en simulation Gazebo (`sitl/gazebo/`). Un vol de validation par points connus d'avance, au GPS simulé, a été testé en SITL. Ce vol n'est pas la mission : le paquet `droneload_mission` n'est pas encore écrit et la navigation sans GPS n'a pas été simulée.
-
-Reste à faire, dans l'ordre :
-
-1. Ajouter le paquet ROS 2 de mission et les paramètres SITL sans GPS.
-2. Exécuter une mission complète en SITL sans GPS.
-3. Installer le Pi 5 à bord et valider la liaison MAVLink.
-4. Tenir un stationnaire sans GPS sur le drone réel.
+Le drone n'a jamais volé en autonome. Le détail par élément est dans `src/droneload_mission/README.md`.
 
 ## Règles de contribution
 
