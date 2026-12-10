@@ -70,11 +70,15 @@ ros2 launch droneload_mission drone.launch.py mission:=1      # ou mission:=2
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
-Arguments utiles : `methode_pose:=B`, `fichier_calibration:=/chemin/calib.yaml`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission Planner en Wi-Fi), `source:=v4l2`.
+Argument obligatoire avec la caméra du Pi : `fichier_calibration:=/chemin/calibration_imx708_2026-12-09.yaml`. Sans lui, `/vision` refuse de démarrer. Raison : sans calibration, l'écart est faux d'environ 8 cm à 1,5 m, sans que rien ne le signale.
+
+Arguments utiles : `methode_pose:=B`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission Planner en Wi-Fi), `source:=v4l2`.
+
+Pannes de la vision (contrat v4, `docs/interface-vision-mission.md`) : si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux.
 
 Suivi pendant le vol : `/mission/etat` et `/vision/etat`. Atterrissage sur place demandé par l'opérateur : `ros2 service call /mission/atterrir std_srvs/srv/Trigger`.
 
-**Picamera2 sous Ubuntu 24.04 : à vérifier.** Picamera2 et la version de libcamera pour le Pi 5 sont fournies par Raspberry Pi OS, pas par Ubuntu. Si P3 a déjà une capture qui marche, publier l'image en `sensor_msgs/Image` et lancer `source:=ros`.
+**Picamera2 sous Ubuntu 24.04 : à vérifier.** Picamera2 et la version de libcamera pour le Pi 5 sont fournies par Raspberry Pi OS, pas par Ubuntu. Sous Ubuntu 24.04, il faut compiler la libcamera de Raspberry Pi (`github.com/raspberrypi/libcamera`, pipelines `rpi/vc4,rpi/pisp`, option `-Dpycamera=enabled`) et libpisp, puis installer Picamera2 sans laisser pip mettre numpy à jour. Raison : `cv_bridge` d'apt est compilé pour le numpy 1.26 d'Ubuntu. Contrôle : `cam -l` liste l'imx708, et la liste des modes de Picamera2 contient 2304 × 1296.
 
 ## Calibration de la caméra (P3-04)
 
@@ -91,7 +95,7 @@ ros2 launch droneload_mission drone.launch.py fichier_calibration:=$HOME/calib_i
 - **Calcul.** Trois modèles : `plumb_bob` (standard, 5 coefficients), `rational_polynomial` (8) et `equidistant` (fisheye). Le choix se fait sur l'erreur de reprojection de vues exclues du calcul (validation croisée), pas sur l'erreur d'apprentissage, qui favorise toujours le modèle le plus riche. Le plus simple l'emporte à 5 % près. Cible : moins de 0,5 px.
 - **Sortie.** `calibration.yaml` au format camera_info, plus une image de contrôle (les lignes du damier redressé doivent être droites).
 - **Vérification.** `verifier` donne la distance caméra → damier ou ArUco, à comparer au mètre ruban.
-- Changer `largeur`, `taille_capteur` ou `position_lentille` impose de recalibrer. `/vision` signale un mode capteur différent de celui de la calibration.
+- Changer `largeur`, `taille_capteur` ou `position_lentille` impose de recalibrer. `/vision` refuse de démarrer si le mode capteur ou la position de lentille diffèrent de ceux de la calibration.
 
 ## En SITL
 
@@ -113,11 +117,12 @@ cd src/droneload_mission && python3 -m pytest -q test/
 
 ## À mesurer ou vérifier avant le premier vol commandé par le Pi
 
-1. `position_camera` sur le drone (centre du châssis → centre de l'objectif).
-2. `rotation_image_deg` : poser l'ArUco devant le drone, lire `/vision/etat`. « avant +… cm » doit être positif. Sinon, tourner de 90° en 90° jusqu'à ce que ce soit vrai.
-3. Calibration au damier (`calibrer_camera`, section plus haut), passée en `fichier_calibration`. Sans elle, la distorsion du grand angle fausse l'écart au bord de l'image, là où la recherche voit les ArUco en premier.
-4. Le topic du télémètre : `ros2 topic list | grep distance_sensor`. Sans lui, la vision prend la hauteur par la taille de l'ArUco (`taille_marqueur` = vraie taille imprimée).
-5. `/mavros/landing_target/raw` existe (méthode A).
-6. `PLND_LAG` : la latence de la vision, lue dans les logs de `/vision` (médiane de détection, toutes les 5 s).
-7. Largueur : `GRIP_GRAB` et `GRIP_RELEASE` mesurés, `GRIP_NEUTRAL` = `GRIP_GRAB`, puis test au sol hélices retirées : `ros2 service call /mavros/cmd/command mavros_msgs/srv/CommandLong "{command: 211, param1: 1, param2: 0}"` doit ouvrir la pince.
-8. Place libre : 2,5 m devant le drone, au moins 1 m sur les côtés, 2 m sous plafond.
+1. `position_camera` sur le drone (centre du châssis → centre de l'objectif). x = 0,13 m mesuré le 10/12 ; y et z restent à mesurer.
+2. `rotation_image_deg`, sur deux axes. Raison : une image tournée de 90° ou en miroir passe un test sur le seul axe avant. Drone désarmé, hélices retirées, tenu à plat, objectif à environ 1,2 m du sol. Lancer `/vision` seul, avec la calibration (sinon il refuse de démarrer) : `ros2 run droneload_mission vision --ros-args -p fichier_calibration:=$HOME/calib_imx708/calibration_imx708_2026-12-09.yaml -p taille_marqueur:=0.228`. Lancé ainsi, sa `position_camera` reste à zéro : les écarts partent de l'objectif. Sans MAVROS, la hauteur vient de la taille de l'ArUco, d'où `taille_marqueur` = 0,228 pour l'ArUco de test. ArUco 0 à 30 cm devant et 20 cm à gauche de l'objectif : `/vision/etat` doit afficher avant ≈ +30 cm, gauche ≈ +20 cm. Lecture inverse sur les deux axes : 180°. Avant ≈ −20, gauche ≈ +30 : 90°. Avant ≈ +20, gauche ≈ −30 : −90°. Un seul axe inversé : image en miroir, que l'angle ne corrige pas. Contre-essai avec l'ArUco devant à droite. Valeur constatée par Tom le 10/12 : −90° (haut de l'image vers la gauche du drone), écrite dans `config/mission.yaml`. Pour la confirmer, relancer avec `-p rotation_image_deg:=-90.0` : la même pose doit donner avant ≈ +30, gauche ≈ +20. Si on lit avant ≈ −30, gauche ≈ −20, le signe est inversé : mettre 90, pas −90.
+3. Calibration au damier (`calibrer_camera`, section plus haut), passée en `fichier_calibration`. Sans elle, `/vision` refuse de démarrer avec la caméra du Pi.
+4. Exposition : la ligne de statistiques de `/vision` (toutes les 5 s) doit afficher environ 10 000 µs. Sinon, la libcamera ignore la consigne `exposition_us`.
+5. Le topic du télémètre : `ros2 topic list | grep distance_sensor`. Sans lui, la vision prend la hauteur par la taille de l'ArUco (`taille_marqueur` = vraie taille imprimée).
+6. `/mavros/landing_target/raw` existe (méthode A).
+7. `PLND_LAG` : la latence de la vision, lue dans les logs de `/vision` (médiane de détection, toutes les 5 s).
+8. Largueur : `GRIP_GRAB` et `GRIP_RELEASE` mesurés, `GRIP_NEUTRAL` = `GRIP_GRAB`, puis test au sol hélices retirées : `ros2 service call /mavros/cmd/command mavros_msgs/srv/CommandLong "{command: 211, param1: 1, param2: 0}"` doit ouvrir la pince.
+9. Place libre : 2,5 m devant le drone, au moins 1 m sur les côtés, 2 m sous plafond.

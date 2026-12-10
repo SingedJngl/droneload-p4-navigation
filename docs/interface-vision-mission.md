@@ -2,6 +2,8 @@
 
 Ce fichier fixe ce que le nœud de vision (P3) publie et ce que le nœud de mission (P4) attend. Il se modifie par pull request relue par les deux pôles, avant de toucher au code.
 
+Version 4, du 10/12/2026 soir. Elle fixe le comportement de `/vision` au démarrage et en cas de panne de caméra (section « Démarrage et pannes »). Le format des topics ne change pas.
+
 Version 3, du 09/12/2026 après-midi. Elle ajoute un topic par identifiant d'ArUco, parce que la mission 2 vise deux marqueurs (largage sur l'ArUco 1, posé sur l'ArUco 0) et doit savoir lequel elle voit. `/vision/cible` reste inchangé pour les nœuds qui l'utilisent déjà.
 
 Version 2 : repère, sens de z et fréquence.
@@ -33,6 +35,13 @@ Les deux ont le même format :
 - La position de la caméra par rapport au centre du drone est incluse dans l'écart. Elle est écrite une seule fois, dans `config/mission.yaml` (`position_camera`), et lue par les deux nœuds.
 - Seuls les ids attendus sont publiés (`ids_acceptes` : 0 et 1 pour les démonstrations). Sur `/vision/cible`, quand plusieurs sont vus, la vision publie le plus proche du centre de l'image. Sur `/vision/cible_<id>`, chacun est publié sur son topic.
 - La règle des 0,5 s sans message vaut topic par topic : l'ArUco 1 peut être perdu pendant que l'ArUco 0 est vu.
+
+## Démarrage et pannes
+
+- Avec la caméra du Pi (`source: picamera2`), `/vision` refuse de démarrer sans `fichier_calibration`, ou si la calibration a été faite dans un autre mode capteur ou avec une autre position de lentille. Raison : sans la bonne calibration, l'écart est faux d'environ 8 cm à 1,5 m, sans que rien ne le signale.
+- Si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête avec le code de sortie 1.
+- Le reste du lancement continue. Raison : en vol, arrêter aussi `/mission` et MAVROS serait plus dangereux que de perdre la vision ; `/mission` traite la fin des messages comme une cible perdue.
+- `/vision/etat` est publié à chaque image traitée. Son absence signifie que la vision ne tourne pas : `/mission` peut l'exiger avant d'armer.
 
 ## Topics d'affichage (hors contrat)
 
