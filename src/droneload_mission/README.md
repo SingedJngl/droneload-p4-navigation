@@ -1,13 +1,42 @@
 # droneload_mission
 
-Deux missions de démonstration, sans pilote, ArUco du dictionnaire `DICT_4X4_50` posés au sol entre 1 et 2 m devant le nez du drone.
+Quatre missions de démonstration, sans pilote, ArUco du dictionnaire `DICT_4X4_50` posés au sol entre 1 et 2 m devant le nez du drone.
 
 | Mission | Déroulé |
 |---|---|
 | 1 | Décollage à 1,5 m, recherche de l'ArUco 0, approche, precision landing dessus |
 | 2 | Décollage à 1,5 m, recherche de l'ArUco 1, descente à 1,0 m, largage, remontée à 1,5 m, puis recherche de l'ArUco 0 et precision landing dessus |
+| 3 | Décollage à 1,5 m, stationnaire de 5 s au-dessus du point de décollage, LAND sur place. Sans vision ni ArUco |
+| 4 | Drone posé sur l'ArUco 0. Décollage à 1,5 m, centrage sur l'ArUco 0 tenu 5 s, puis posé dessus. Sans recherche |
 
-On choisit la mission au lancement : `mission:=1` ou `mission:=2`.
+On choisit la mission au lancement : `mission:=1`, `2`, `3` ou `4`. Les numéros 1 et 2 gardent leur sens d'avant.
+
+## Missions 3 et 4 : essais découpés (proposé le 11/12, non essayé en vol)
+
+Raison : après les échecs en vol des missions complètes, on sépare les difficultés. La mission 3 teste seulement la chaîne GUIDED (origine EKF, mode, armement, décollage, tenue de position, LAND). La mission 4 ajoute le centrage sur un ArUco et le posé dessus, sans la recherche ni la translation vers une autre cible.
+
+**Mission 3.** Mêmes états de préparation que la mission 1 (`ORIGINE → GUIDED → ARMEMENT → DECOLLAGE`). Puis `STATIONNAIRE` : consignes de vitesse vers le point de décollage, à la hauteur de vol, pendant `duree_stationnaire` (5 s). Puis LAND (`ATTERRISSAGE`). Aucune consigne de cible, aucune commande de pince.
+- La correction vers le point de décollage se fie à la position EKF. Si le flow ne voit rien (position figée, comme au vol du log 74), le drone peut dériver sans que la mission le voie. C'est justement ce que cet essai doit montrer : surveiller la dérive réelle et reprendre la main si besoin.
+- `/vision` n'est pas utilisée. Si elle refuse de démarrer, la mission 3 marche quand même.
+
+**Mission 4.** Poser le drone **sur** l'ArUco 0, centré. Après le décollage, la mission passe directement en `APPROCHE` (pas de `RECHERCHE`). Elle centre le drone sur l'ArUco 0 à 1,5 m et attend que l'écart reste sous 20 cm et la vitesse sous 0,2 m/s pendant `duree_stationnaire` (5 s). Puis posé : precision landing (méthode A) ou descente en GUIDED (`methode_pose:=B`).
+- ArUco pas vu 3 s après le décollage, perdu plus de 3 s, ou centrage non tenu en `delai_centrage` (30 s) : LAND sur place. Raison : sans recherche, le drone ne doit pas partir en translation.
+- Méthode A : si la cible est perdue en LAND, c'est la Pixhawk qui décide, selon `PLND_STRICT`. Avec `PLND_STRICT 1` (config du drone), elle remonte pour chercher la cible. `methode_pose:=B` évite ce comportement : la mission garde la main jusqu'à 0,40 m.
+
+**Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas à la fin de la mission 3, et en mission 4 si l'ArUco n'est pas vu. Observé en SITL.
+
+**Testé le 11/12, hors ROS et en SITL sans GPS** (ArduCopter 4.7.2, `config/sitl_sans_gps.parm`, `sitl/banc_sitl.py`). Pas sous ROS 2, jamais en vol.
+
+| Essai SITL | Résultat (écart vrai, pas EKF) |
+|---|---|
+| Mission 3 | posé à 4 cm du point de décollage |
+| Mission 3, pilote en LOITER à 8 s | `REPRISE_MANUELLE`, plus aucune commande |
+| Mission 4, méthode A, ArUco sous le drone | posé à 1 cm de l'ArUco |
+| Mission 4, méthode B, ArUco à 14 cm du centre | posé à 4 cm de l'ArUco |
+| Mission 4, ArUco à 36 cm, 30 % d'images perdues | posé à 2 cm de l'ArUco |
+| Mission 4, ArUco jamais vu | LAND sur place 3 s après le décollage, sans translation |
+
+Réglages dans `config/mission.yaml` : `hauteur_vol` (1,5 m), `duree_stationnaire`, `delai_centrage`. Toutes les sécurités des missions 1 et 2 restent actives (liste plus bas).
 
 ## Niveau de preuve au 09/12/2026
 
@@ -65,8 +94,8 @@ sudo apt install ros-jazzy-mavros ros-jazzy-mavros-extras ros-jazzy-cv-bridge \
 cd ~/droneload-p4-navigation
 colcon build --symlink-install --packages-select droneload_mission
 source install/setup.bash
-ros2 launch droneload_mission drone.launch.py mission:=1      # ou mission:=2
-# dans un autre terminal, drone posé nez vers les ArUco, pilote prêt :
+ros2 launch droneload_mission drone.launch.py mission:=1      # ou mission:=2, 3, 4
+# dans un autre terminal, drone posé nez vers les ArUco (mission 4 : sur l'ArUco 0), pilote prêt :
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
@@ -104,10 +133,12 @@ ArduPilot à part, comme dans `sitl/README.md` (SITL sans Gazebo, `config/sitl_s
 ```bash
 ros2 launch droneload_mission sitl.launch.py mission:=1
 ros2 launch droneload_mission sitl.launch.py mission:=2 cibles:="[1, 1.2, -0.3, 0, 1.8, 0.4]"
+ros2 launch droneload_mission sitl.launch.py mission:=3
+ros2 launch droneload_mission sitl.launch.py mission:=4      # ArUco 0 simulé sous le drone
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
-Sans ROS : `python3 sitl/banc_sitl.py src/droneload_mission --mission 2`.
+Sans ROS : `python3 sitl/banc_sitl.py src/droneload_mission --mission 2` (ou `--mission 3`, `--mission 4`).
 
 ## Tests hors ROS
 

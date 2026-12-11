@@ -14,6 +14,8 @@ les conventions MAVLink (LANDING_TARGET, consignes GUIDED, pince) sur le vrai co
 
     python3 sitl/banc_sitl.py src/droneload_mission --mission 1 --aruco 0 1.5 0.0
     python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --aruco 1 1.2 -0.3 --aruco 0 1.8 0.4
+    python3 sitl/banc_sitl.py src/droneload_mission --mission 3
+    python3 sitl/banc_sitl.py src/droneload_mission --mission 4 --aruco 0 0 0
 
 `--aruco ID AVANT DROITE` : en mètres depuis le point de décollage, au cap de décollage.
 """
@@ -189,10 +191,12 @@ def main():
     a.cam = Vecteur(0.10, 0.0, -0.07)
     random.seed(a.graine)
     if not a.aruco:
-        a.aruco = [[0, 1.5, 0.0]] if a.mission == 1 else [[1, 1.2, -0.3], [0, 1.8, 0.4]]
+        a.aruco = {1: [[0, 1.5, 0.0]], 2: [[1, 1.2, -0.3], [0, 1.8, 0.4]],
+                   3: [[0, 1.5, 0.0]], 4: [[0, 0.0, 0.0]]}[a.mission]
     b = Banc(a)
     machine = m.Machine(m.Reglages(position_camera=a.cam), m.plan_mission(a.mission, a.methode))
     aruco = None
+    depart = None
     t_pas = 0
     t_debut = None
     while machine.etat not in m.FINAUX:
@@ -201,6 +205,7 @@ def main():
             c, s = math.cos(b.lacet_vrai), math.sin(b.lacet_vrai)
             aruco = {int(i): Vecteur(b.vrai[0] + av * c + dr * s, b.vrai[1] + av * s - dr * c, 0.0)
                      for i, av, dr in a.aruco}
+            depart = b.vrai
         if t_debut is None:
             t_debut = b.t
         if b.t - t_debut > 500:
@@ -228,7 +233,8 @@ def main():
         return math.hypot(point[0] - aruco[ident].x, point[1] - aruco[ident].y)
 
     ligne = f"RESULTAT mission={a.mission} etat={machine.etat} reussie={machine.reussie} " \
-            f"raison={machine.raison!r} pose_sur_0={erreur(b.vrai, 0):.3f} m"
+            f"raison={machine.raison!r} pose_sur_0={erreur(b.vrai, 0):.3f} m" \
+            f" pose_au_depart={math.hypot(b.vrai[0] - depart[0], b.vrai[1] - depart[1]):.3f} m"
     for pos, h, pwm, _ in b.largages:
         ligne += f" largage_sur_1={erreur(pos, 1):.3f} m h={h:.2f} m servo5={pwm}"
     ligne += f" acks_pince={b.acks_pince}"

@@ -2,7 +2,9 @@
 
 ArUco simulés (avant, droite, en m depuis le décollage) :
 - mission 1 : ArUco 0 à 1,5 m devant ;
-- mission 2 : ArUco 1 à 1,2 m devant et 0,3 m à gauche, ArUco 0 à 1,8 m devant et 0,4 m à droite.
+- mission 2 : ArUco 1 à 1,2 m devant et 0,3 m à gauche, ArUco 0 à 1,8 m devant et 0,4 m à droite ;
+- mission 3 : ArUco 0 à 1,5 m devant, ignoré par la mission (pas de vision) ;
+- mission 4 : ArUco 0 au point de décollage, sous le drone.
 Autre placement : argument `cibles:="[1, 1.0, 0.0, 0, 2.0, 0.5]"`.
  MAVROS, vision et mission ; ArduPilot SITL se lance à part (sitl/README.md).
 
@@ -22,7 +24,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 1.2, -0.3, 0.0, 1.8, 0.4]}
+CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 1.2, -0.3, 0.0, 1.8, 0.4], "3": [0.0, 1.5, 0.0],
+          "4": [0.0, 0.0, 0.0]}
 
 
 def vision_simulee(contexte, reglages):
@@ -45,7 +48,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument("fcu_url", default_value="udp://:14551@"),
-        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé"),
+        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé, 3 posé sur place, 4 posé sur l'ArUco 0 sous le drone"),
         DeclareLaunchArgument("methode_pose", default_value="A"),
         DeclareLaunchArgument("vision", default_value="simulee", description="simulee | gazebo"),
         DeclareLaunchArgument("bruit_m", default_value="0.03"),

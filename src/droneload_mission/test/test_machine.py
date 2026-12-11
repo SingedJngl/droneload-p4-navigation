@@ -1,3 +1,4 @@
+import math
 import random
 
 import pytest
@@ -171,4 +172,107 @@ def test_plan_invalide():
     with pytest.raises(ValueError):
         m.Machine(reglages(), [m.Larguer(1)])
     with pytest.raises(ValueError):
-        m.plan_mission(3)
+        m.plan_mission(5)
+
+
+# ------------------------------------------------- mission 3 : posé sur place
+
+def test_mission3_sequence_sans_vision():
+    """Décollage, stationnaire, LAND sur place. Aucune consigne de cible, aucune pince."""
+    sim = Simulateur(reglages(), m.plan_mission(3), Scenario(), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    assert transitions(sim) == ["ORIGINE", "GUIDED", "ARMEMENT", "DECOLLAGE", "STATIONNAIRE",
+                                "ATTERRISSAGE", "TERMINEE"]
+    assert sim.id_suivi is None
+    assert not any(isinstance(c, m.Pince) for _, c in sim.commandes)
+    assert math.hypot(sim.pos.x, sim.pos.y) < 0.05
+
+
+def test_mission3_stationnaire_duree_et_hauteur():
+    r = reglages()
+    sim = Simulateur(r, m.plan_mission(3), Scenario(), 0).executer()
+    j = dict((t.split(" → ")[1].split(" :")[0], ts) for ts, t in sim.journal if " → " in t)
+    assert j["ATTERRISSAGE"] - j["STATIONNAIRE"] == pytest.approx(r.duree_stationnaire, abs=0.1)
+
+
+def test_mission3_ramene_au_depart_apres_derive():
+    """Une dérive pendant le décollage est corrigée vers le point de décollage (selon l'EKF)."""
+    sim = Simulateur(reglages(), m.plan_mission(3), Scenario(), 0)
+    while sim.machine.etat != m.STATIONNAIRE:
+        sim.executer(duree=sim.t + 0.05)
+    sim.pos = Vecteur(sim.pos.x + 0.5, sim.pos.y - 0.3, sim.pos.z)
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    assert math.hypot(sim.pos.x, sim.pos.y) < 0.15
+
+
+@pytest.mark.parametrize("cas", ["pilote", "batterie", "liaison"])
+def test_mission3_securites(cas):
+    s = {"pilote": Scenario(mode_pilote_a=8.0), "batterie": Scenario(batterie_faible_a=6.0),
+         "liaison": Scenario(coupure_liaison_a=8.0)}[cas]
+    sim = Simulateur(reglages(), m.plan_mission(3), s, 0).executer(duree=60)
+    attendu = {"pilote": m.REPRISE_MANUELLE, "batterie": m.TERMINEE, "liaison": m.PERTE_LIAISON}
+    assert sim.machine.etat == attendu[cas], textes(sim)
+    assert not sim.machine.reussie
+
+
+# --------------------------------------- mission 4 : posé sur l'ArUco 0, sans recherche
+
+@pytest.mark.parametrize("methode", ["A", "B"])
+def test_mission4_dix_poses(methode):
+    """ArUco 0 sous le drone au décollage, à 15 cm près : posé à 20 cm ou moins, sans recherche."""
+    rng = random.Random(2)
+    erreurs = []
+    for graine in range(10):
+        a = (rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15))
+        sim = Simulateur(reglages(), m.plan_mission(4, methode), Scenario(aruco={0: a}), graine)
+        sim.executer()
+        assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+        assert "RECHERCHE" not in transitions(sim)
+        erreurs.append(sim.erreur(0))
+    assert sum(e <= 0.20 for e in erreurs) >= 9, erreurs
+
+
+def test_mission4_sequence():
+    sim = Simulateur(reglages(), m.plan_mission(4), Scenario(aruco={0: (0.0, 0.0)}), 0).executer()
+    assert transitions(sim) == ["ORIGINE", "GUIDED", "ARMEMENT", "DECOLLAGE", "APPROCHE",
+                                "PRECISION_LANDING", "TERMINEE"], textes(sim)
+
+
+def test_mission4_aruco_jamais_vu_pose_sur_place():
+    sim = Simulateur(reglages(), m.plan_mission(4), Scenario(visibles=False), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert "RECHERCHE" not in transitions(sim)
+    assert "non vu" in sim.machine.raison
+    assert math.hypot(sim.pos.x, sim.pos.y) < 0.05
+
+
+def test_mission4_aruco_perdu_pendant_descente_b():
+    sim = Simulateur(reglages(), m.plan_mission(4, "B"), Scenario(aruco={0: (0.0, 0.0)}), 0)
+    while sim.machine.etat != m.DESCENTE:
+        sim.executer(duree=sim.t + 0.05)
+    sim.s.visibles = False
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert "RECHERCHE" not in transitions(sim)
+    assert "perdu" in sim.machine.raison
+
+
+def test_mission4_centrage_jamais_tenu():
+    """Cible trop bruitée pour tenir 20 cm : LAND sur place après delai_centrage."""
+    r = reglages()
+    sim = Simulateur(r, m.plan_mission(4), Scenario(aruco={0: (0.0, 0.0)}, bruit=0.5), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert "non tenu" in sim.machine.raison
+
+
+def test_mission4_tient_le_centrage_avant_de_descendre():
+    r = reglages()
+    sim = Simulateur(r, m.plan_mission(4), Scenario(aruco={0: (0.1, 0.1)}), 0).executer()
+    j = dict((t.split(" → ")[1].split(" :")[0], ts) for ts, t in sim.journal if " → " in t)
+    assert j["PRECISION_LANDING"] - j["APPROCHE"] >= r.duree_stationnaire
+
+
+def test_missions_1_et_2_inchangees():
+    assert m.plan_mission(1) == [m.Poser(0, "A")]
+    assert m.plan_mission(2, "B") == [m.Larguer(1), m.Poser(0, "B")]

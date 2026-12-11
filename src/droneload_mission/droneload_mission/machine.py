@@ -10,14 +10,22 @@ Une mission est un plan : une suite d'étapes, chacune visant un ArUco.
   puis precision landing.
 - Mission 2 : `[Larguer(1), Poser(0)]`. Recherche de l'ArUco 1, approche, descente à 1,0 m,
   largage, remontée à 1,5 m, puis recherche de l'ArUco 0 et precision landing.
+- Mission 3 : `[PoserSurPlace()]`. Décollage à la hauteur de vol, stationnaire au-dessus du point
+  de décollage pendant `duree_stationnaire`, puis LAND. Ni vision ni ArUco.
+- Mission 4 : `[Poser(0, chercher=False)]`. Le drone décolle posé sur l'ArUco 0. Centrage sur
+  l'ArUco 0 à la hauteur de vol pendant `duree_stationnaire`, puis posé dessus. Pas de recherche :
+  ArUco non vu ou perdu = LAND sur place.
+
+Les missions 3 et 4 découpent la mission 1 en essais plus simples (demande de Tom, 11/12).
 
 Séquence :
 
     ATTENTE → ORIGINE → GUIDED → (SAISIE si largage) → ARMEMENT → DECOLLAGE
-    puis pour chaque étape : RECHERCHE → APPROCHE →
+    puis pour chaque étape : RECHERCHE → APPROCHE →   (mission 4 : APPROCHE directement)
         Larguer : DESCENTE_LARGAGE → LARGAGE → REMONTEE
         Poser A : PRECISION_LANDING → TERMINEE
         Poser B : DESCENTE → ATTERRISSAGE → TERMINEE
+        Poser sur place (mission 3) : STATIONNAIRE → ATTERRISSAGE → TERMINEE
 
 RECHERCHE va d'abord vers la position mémorisée de l'ArUco s'il a déjà été vu (en mission 2,
 l'ArUco 0 est souvent vu pendant l'approche de l'ArUco 1). Sinon, elle balaie la ligne du cap de
@@ -47,6 +55,7 @@ APPROCHE = "APPROCHE"
 DESCENTE_LARGAGE = "DESCENTE_LARGAGE"
 LARGAGE = "LARGAGE"
 REMONTEE = "REMONTEE"
+STATIONNAIRE = "STATIONNAIRE"
 PRECISION_LANDING = "PRECISION_LANDING"
 DESCENTE = "DESCENTE"
 ATTERRISSAGE = "ATTERRISSAGE"
@@ -56,18 +65,29 @@ PERTE_LIAISON = "PERTE_LIAISON"
 ECHEC = "ECHEC"
 
 FINAUX = {TERMINEE, REPRISE_MANUELLE, PERTE_LIAISON, ECHEC}
-EN_VOL = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE,
+EN_VOL = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, STATIONNAIRE,
           PRECISION_LANDING, DESCENTE, ATTERRISSAGE}
-EN_GUIDED = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, DESCENTE}
+EN_GUIDED = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, STATIONNAIRE,
+             DESCENTE}
 
 
 # ----------------------------------------------------------------- étapes
 
 @dataclass(frozen=True)
 class Poser:
-    """Se poser sur l'ArUco `ident`. A : precision landing d'ArduPilot. B : descente en GUIDED."""
+    """Se poser sur l'ArUco `ident`. A : precision landing d'ArduPilot. B : descente en GUIDED.
+
+    `chercher` faux : l'ArUco doit être sous le drone dès le décollage (mission 4). Pas de
+    recherche ; s'il n'est pas vu ou s'il est perdu, LAND sur place."""
     ident: int
     methode: str = "A"
+    chercher: bool = True
+
+
+@dataclass(frozen=True)
+class PoserSurPlace:
+    """Stationnaire au-dessus du point de décollage, puis LAND. Aucune vision (mission 3)."""
+    ident = None
 
 
 @dataclass(frozen=True)
@@ -81,7 +101,11 @@ def plan_mission(numero: int, methode_pose: str = "A") -> list:
         return [Poser(0, methode_pose)]
     if numero == 2:
         return [Larguer(1), Poser(0, methode_pose)]
-    raise ValueError("mission doit valoir 1 ou 2")
+    if numero == 3:
+        return [PoserSurPlace()]
+    if numero == 4:
+        return [Poser(0, methode_pose, chercher=False)]
+    raise ValueError("mission doit valoir 1, 2, 3 ou 4")
 
 
 # ------------------------------------------------------------- commandes
@@ -207,6 +231,9 @@ class Reglages:
     delai_armement: float = 30.0       # s
     delai_decollage: float = 20.0      # s
     duree_saisie: float = 1.0          # s laissées au servo pour serrer avant l'armement
+    # missions 3 et 4
+    duree_stationnaire: float = 5.0    # s de stationnaire (3) ou de centrage tenu (4) avant le posé
+    delai_centrage: float = 30.0       # s pour tenir ce centrage (4), sinon LAND sur place
 
 
 # ---------------------------------------------------------------- machine
@@ -214,8 +241,8 @@ class Reglages:
 class Machine:
     def __init__(self, reglages: Reglages, plan: list):
         self.r = reglages
-        if not plan or not isinstance(plan[-1], Poser):
-            raise ValueError("le plan doit finir par Poser")
+        if not plan or not isinstance(plan[-1], (Poser, PoserSurPlace)):
+            raise ValueError("le plan doit finir par Poser ou PoserSurPlace")
         for e in plan:
             if isinstance(e, Poser) and e.methode not in ("A", "B"):
                 raise ValueError("methode doit valoir A ou B")
@@ -452,10 +479,19 @@ class Machine:
         if not premiere:
             self.i_etape += 1
         e = self.etape
+        if isinstance(e, PoserSurPlace):
+            cmds.append(SuivreCible(None))
+            self._passer(STATIONNAIRE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
+                         "stationnaire au-dessus du point de décollage, puis posé")
+            return
         ident = e.ident
         poser_a = isinstance(e, Poser) and e.methode == "A"
         cmds.append(SuivreCible(ident if poser_a else None))
         self.sens_balayage = 1
+        if isinstance(e, Poser) and not e.chercher:
+            self._passer(APPROCHE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
+                         f"centrage puis posé sur l'ArUco {ident}, sans recherche")
+            return
         self._passer(RECHERCHE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
                      f"{'largage sur' if isinstance(e, Larguer) else 'posé sur'} l'ArUco {ident}")
 
@@ -535,17 +571,36 @@ class Machine:
             self.t_stable_depuis = o.t
         return o.t - self.t_stable_depuis >= duree
 
+    def _sans_recherche(self):
+        e = self.etape
+        return isinstance(e, Poser) and not e.chercher
+
+    def _perdu(self, o, cmds, ident, texte):
+        """Cible perdue : retour en RECHERCHE, ou LAND sur place si l'étape ne cherche pas."""
+        if self._sans_recherche():
+            self._repli(o.t, cmds, texte + ", pas de recherche dans cette mission")
+        else:
+            self._passer(RECHERCHE, o.t, cmds, texte)
+
     def _etat_approche(self, o, cmds):
         e = self.etape
+        sans_recherche = self._sans_recherche()
+        if sans_recherche and o.t - self.t_etat > self.r.delai_centrage:
+            self._repli(o.t, cmds, f"centrage sur l'ArUco {e.ident} non tenu en "
+                        f"{self.r.delai_centrage:.0f} s")
+            return
         d, consigne = self._centrer(o, e.ident, self._vz_vers(o, self.r.hauteur_vol))
         cmds.append(consigne)
         if d is None:
             self.t_stable_depuis = None
             if self._cible_perdue(o, e.ident):
-                self._passer(RECHERCHE, o.t, cmds, f"ArUco {e.ident} perdu")
+                vu = e.ident in o.mesures
+                self._perdu(o, cmds, e.ident,
+                            f"ArUco {e.ident} {'perdu' if vu else 'non vu après le décollage'}")
             return
-        if self._stable(o, d < self.r.seuil_approche and self._vitesse_h(o) < 0.2,
-                        self.r.duree_approche):
+        # Mission 4 : on tient le centrage plus longtemps, c'est la phase « se stabiliser ».
+        duree = self.r.duree_stationnaire if sans_recherche else self.r.duree_approche
+        if self._stable(o, d < self.r.seuil_approche and self._vitesse_h(o) < 0.2, duree):
             if isinstance(e, Larguer):
                 self._passer(DESCENTE_LARGAGE, o.t, cmds, f"au-dessus de l'ArUco {e.ident}")
             elif e.methode == "A":
@@ -567,7 +622,7 @@ class Machine:
         if d is None:
             self.t_stable_depuis = None
             if self._cible_perdue(o, ident):
-                self._passer(RECHERCHE, o.t, cmds, f"ArUco {ident} perdu pendant la descente")
+                self._perdu(o, cmds, ident, f"ArUco {ident} perdu pendant la descente")
             return
         h = self.hauteur(o)
         ok = (d < self.r.ecart_max and self._vitesse_h(o) < self.r.vitesse_max
@@ -591,6 +646,29 @@ class Machine:
         elif o.t - self.t_etat > self.r.delai_decollage:
             self._etape_suivante(o, cmds)       # hauteur imparfaite : on continue quand même
 
+    # --------------------------------------------------- stationnaire (mission 3)
+
+    def _etat_stationnaire(self, o, cmds):
+        # Consigne de vitesse vers le point de décollage, à la hauteur de vol. Raison : même
+        # type de consigne que le reste de la mission, republiée à chaque pas (GUID_TIMEOUT).
+        # Elle se fie à la position EKF : si le flow ne voit rien, la position reste figée
+        # et le drone peut dériver sans correction (vol du log 74).
+        vz = self._vz_vers(o, self.r.hauteur_vol)
+        vx = vy = 0.0
+        if o.position is not None and self.depart is not None:
+            ex, ey = self.depart[0] - o.position.x, self.depart[1] - o.position.y
+            if math.hypot(ex, ey) >= self.r.zone_morte:
+                vx, vy = saturer(self.r.gain_xy * ex, self.r.gain_xy * ey, self.r.vitesse_xy_max)
+        cmds.append(ConsigneVitesse(vx, vy, vz))
+        if o.t - self.t_etat >= self.r.duree_stationnaire:
+            ecart = ""
+            if o.position is not None and self.depart is not None:
+                d = math.hypot(self.depart[0] - o.position.x, self.depart[1] - o.position.y)
+                ecart = f", à {d * 100:.0f} cm du départ selon l'EKF"
+            # Pas de cause de repli : un posé ici compte comme mission réussie.
+            self._passer(ATTERRISSAGE, o.t, cmds,
+                         f"stationnaire de {self.r.duree_stationnaire:.0f} s fini{ecart}")
+
     # ----------------------------------------------------------------- posé
 
     def _etat_precision_landing(self, o, cmds):
@@ -609,7 +687,7 @@ class Machine:
         d, consigne = self._centrer(o, ident, -self.r.vitesse_descente if centre else 0.0)
         cmds.append(consigne)
         if d is None and self._cible_perdue(o, ident):
-            self._passer(RECHERCHE, o.t, cmds, f"ArUco {ident} perdu pendant la descente")
+            self._perdu(o, cmds, ident, f"ArUco {ident} perdu pendant la descente")
 
     def _etat_atterrissage(self, o, cmds):
         if o.mode != "LAND" and self._relancer(o.t):
