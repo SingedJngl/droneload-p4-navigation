@@ -63,7 +63,7 @@ Cette section vaut quand Claude Code tourne sur le Pi 5 monté sur le drone. Tom
 - Pixhawk 6X, ArduCopter 4.7.2. Lien Pi ⇄ TELEM2, `/dev/ttyAMA0` à 921600 bauds (`SERIAL2_BAUD 921`), port vérifié par Tom le 10/12.
 - Caméra Camera Module 3 Wide (IMX708), à l'avant, pointée vers le sol, objectif à 0,13 m devant le centre. y et z de `position_camera` non mesurés.
 - Radio ELRS (récepteur sur le port GPS2 de la Pixhawk). Voie 5 = inter SA = armer/désarmer (`RC5_OPTION 153`). Voie 6 = modes ALT_HOLD / LOITER / LAND. Voie 8 = pince (`RC8_OPTION 19`).
-- Largueur : servo sur MAIN 5 (`SERVO5_FUNCTION 28`), monté. PWM de la pince non tranchés (`GRIP_RELEASE` 800 dans la config du drone, 1100 dans `config/drone/largueur.parm`).
+- Largueur : servo sur MAIN 5 (`SERVO5_FUNCTION 28`), monté. Pince : `GRIP_GRAB` 2000, `GRIP_RELEASE` 1000, `GRIP_NEUTRAL` 1500 dans la config du drone (Tom, 11/12). `config/drone/largueur.parm` (1900/1100) est périmé.
 - Moteurs T-Motor AIR2213, ESC AIR 20 A, masse 1,9 kg. `architecture/architecture.md` indique encore T2814 et SERVO9 : il est en retard, les valeurs ci-dessus priment.
 - Config de référence de la Pixhawk : `config/drone/config_auto_ok_largueur_ok.param` (lecture seule).
 
@@ -71,7 +71,7 @@ Cette section vaut quand Claude Code tourne sur le Pi 5 monté sur le drone. Tom
 
 - MAVROS 2.16 sur le Pi, installation complète (Tom, 10/12).
 - Calibration de la caméra : `~/calib_imx708/calibration_imx708_2026-12-09.yaml` (faite le 09/12, même caméra). Vérifier sa présence par `ls` avant de lancer.
-- `rotation_image_deg: -90.0` dans `mission.yaml` : constaté par Tom le 10/12, **à confirmer sur deux axes** (contrôle n° 2 de `src/droneload_mission/README.md`). Une erreur de signe éloigne le drone de la cible.
+- `rotation_image_deg: 90.0` dans `mission.yaml` : contrôle au sol de Tom le 11/12 sur deux axes. La valeur −90 du 10/12 inversait les deux axes. Refaire le contrôle n° 2 de `src/droneload_mission/README.md` après chaque démontage de la caméra : une erreur de signe éloigne le drone de la cible.
 - Nœuds `/vision` et `/mission` : jamais lancés en vol. Le drone n'a jamais volé en autonome.
 - Avant le premier vol commandé par le Pi : liste « À mesurer ou vérifier » de `src/droneload_mission/README.md`.
 
