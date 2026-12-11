@@ -72,7 +72,7 @@ Cette section vaut quand Claude Code tourne sur le Pi 5 monté sur le drone. Tom
 - MAVROS 2.16 sur le Pi, installation complète (Tom, 10/12).
 - Calibration de la caméra : `~/calib_imx708/calibration_imx708_2026-12-09.yaml` (faite le 09/12, même caméra). Vérifier sa présence par `ls` avant de lancer.
 - `rotation_image_deg: 90.0` dans `mission.yaml` : confirmé au sol par Tom le 11/12 (ArUco devant à gauche : avant + et gauche +). Le −90 du 10/12 inversait les deux axes (PR 8). Refaire le contrôle n° 2 de `src/droneload_mission/README.md` après tout démontage de la caméra. Raison : une erreur de signe éloigne le drone de la cible. Un `-p` en ligne de commande ne change pas le fichier chargé en vol : vérifier par `ros2 param get /vision rotation_image_deg`.
-- `/vision` sur le Pi (11/12) : OpenCV 4.6 du système, Picamera2 par `PYTHONPATH` vers `~/venv_vision`. 15 images/s, détection 32 ms, exposition 10 ms.
+- `/vision` sur le Pi (11/12) : OpenCV 4.6 d'apt, Picamera2 seulement dans `~/venv_vision`. Pour que `/vision` démarre, launch compris, après les `source` : `export PYTHONPATH=$PYTHONPATH:/usr/lib/python3/dist-packages:/usr/local/lib/python3/dist-packages:$HOME/venv_vision/lib/python3.12/site-packages`. Raison de l'ordre : le numpy d'apt doit passer avant celui du venv. Mesuré le 11/12 : 15 images/s, détection 32 ms (médiane), exposition 9 993 µs.
 - Premier vol GUIDED commandé par le Pi le 11/12 (log 74) : dérive vers l'arrière droite, causée par la rotation −90. La position EKF restait figée pendant la dérive (flux ≈ 0) : non réglé dans la PR 8.
 - Avant le premier vol commandé par le Pi : liste « À mesurer ou vérifier » de `src/droneload_mission/README.md`.
 
