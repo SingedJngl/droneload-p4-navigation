@@ -10,6 +10,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+venv_vision/
 
 # ROS 2 et essais lourds
 *.db3

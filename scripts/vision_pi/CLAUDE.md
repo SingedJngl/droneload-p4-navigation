@@ -1,5 +1,7 @@
 # Passation : calibration de la caméra IMX708 Wide sur le Pi 5 (DroneLoad)
 
+> **Passation terminée (archive).** Calibration faite le 09/12/2026 : `~/calib_imx708/calibration_imx708_2026-12-09.yaml`. La branche `feat/calibration-camera` est fusionnée dans `main` : ne pas la reprendre. ArUco de test : 38 mm par case, carré noir de 228 mm (pas 38 mm). Consignes actuelles du Pi : section « Sur le Pi 5 du drone » du `CLAUDE.md` à la racine. Ce fichier ne sert plus que d'historique et de liste des pièges.
+
 À coller au début d'une session Claude Code lancée sur le Pi, ou à garder dans `scripts/vision_pi/CLAUDE.md` du dépôt (le fichier y est déjà). Rédaction en français, phrases courtes, chaque choix technique suivi de sa raison. Ne rien présenter comme validé sans mesure.
 
 ## Objectif
