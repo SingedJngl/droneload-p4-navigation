@@ -64,7 +64,7 @@ Cette section vaut quand Claude Code tourne sur le Pi 5 monté sur le drone. Tom
 - Caméra Camera Module 3 Wide (IMX708), à l'avant, pointée vers le sol, objectif à 0,13 m devant le centre. y et z de `position_camera` non mesurés.
 - Radio ELRS (récepteur sur le port GPS2 de la Pixhawk). Voie 5 = inter SA = armer/désarmer (`RC5_OPTION 153`). Voie 6 = modes ALT_HOLD / LOITER / LAND. Voie 8 = pince (`RC8_OPTION 19`).
 - Largueur : servo sur MAIN 5 (`SERVO5_FUNCTION 28`), monté. Pince : `GRIP_GRAB` 2000, `GRIP_RELEASE` 1000, `GRIP_NEUTRAL` 1500 dans la config du drone (Tom, 11/12). `config/drone/largueur.parm` (1900/1100) est périmé.
-- Moteurs T-Motor AIR2213, ESC AIR 20 A, masse 1,9 kg. `architecture/architecture.md` indique encore T2814 et SERVO9 : il est en retard, les valeurs ci-dessus priment.
+- Moteurs T-Motor AIR2213, ESC AIR 20 A, masse à pleine charge 2,035 kg avec batterie et protections d’hélice (pesée du 11/12). `architecture/architecture.md` indique encore T2814 et SERVO9 : il est en retard, les valeurs ci-dessus priment.
 - Config de référence de la Pixhawk : `config/drone/config_auto_ok_largueur_ok.param` (lecture seule).
 
 ### Logiciel, vérifié ou non
