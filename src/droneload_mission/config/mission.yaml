@@ -20,9 +20,11 @@
     fichier_calibration: ""           # chemin du .yaml produit par calibrer_camera (P3-04)
     champ_horizontal_deg: 102.0       # secours sans calibration (fiche Raspberry Pi)
     # Angle de l'avant du drone au haut de l'image, positif dans le sens horaire vu du dessus.
-    # -90 = haut de l'image vers la gauche du drone. Constaté par Tom le 10/12 ; à confirmer sur deux axes
-    # avant le vol (README, contrôle n° 2), car une erreur de signe éloigne le drone de la cible.
-    rotation_image_deg: -90.0         # [M] 10/12
+    # +90 = haut de l'image vers la droite du drone. Contrôle au sol de Tom le 11/12 : ArUco devant à
+    # gauche lu « avant + » et « gauche + » avec +90. La valeur -90 du 10/12 inversait les deux axes :
+    # au vol GUIDED du log 74, la consigne partait à l'opposé de la cible (point 16 du rapport).
+    # Refaire le contrôle n° 2 du README après chaque démontage de la caméra.
+    rotation_image_deg: 90.0          # [M] 11/12
     dictionnaire: DICT_4X4_50         # [R]
     ids_acceptes: [0, 1]              # [D] 09/12 : 0 posé, 1 largage (mission 2)
     taille_marqueur: 0.20             # [R] côté en m, sert au secours de la hauteur
