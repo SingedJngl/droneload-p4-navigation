@@ -57,6 +57,7 @@
     duree_approche: 0.5               # [P]
     perte_cible: 0.5                  # [D] contrat /vision/cible
     retour_recherche: 3.0             # [P]
+    delai_memoire: 8.0                # [P] s max vers une position mémorisée sans revoir l'ArUco
     # Largage
     ecart_max: 0.10                   # [P] architecture §3
     vitesse_max: 0.15                 # [P] architecture §3

@@ -168,10 +168,11 @@ class Journal:
 
 @dataclass(frozen=True)
 class Mesure:
-    """Une sortie de /vision/cible_<id>, avec l'attitude du drone à l'instant de la capture."""
+    """Une sortie de /vision/cible_<id>, avec l'attitude et la position du drone à la capture."""
     ecart_flu: Vecteur
     t_capture: float
     attitude: Optional[Tuple[float, float, float, float]] = None
+    position: Optional[Vecteur] = None
 
 
 @dataclass
@@ -200,6 +201,7 @@ class Reglages:
     gain_ligne: float = 0.8            # (m/s) par m d'écart à la ligne de balayage
     duree_confirmation: float = 0.5    # s de cible vue sans trou avant l'approche
     duree_recherche_max: float = 40.0  # s par étape, au-delà : atterrissage sur place
+    delai_memoire: float = 8.0         # s max vers une position mémorisée sans revoir l'ArUco
     # approche, centrage
     gain_xy: float = 0.8               # (m/s) par m d'écart
     vitesse_xy_max: float = 0.3        # m/s
@@ -258,6 +260,8 @@ class Machine:
         self.sens_balayage = 1
         self.t_vue_depuis: Dict[int, float] = {}
         self.memoire: Dict[int, Tuple[float, float]] = {}
+        self.t_derniere_mesure_memo: Dict[int, float] = {}
+        self.t_ralliement_memoire: Optional[float] = None
         self.t_stable_depuis = None
         self.t_derniere_liaison = None
         self.raison = ""
@@ -275,6 +279,7 @@ class Machine:
         cmds.append(Journal(f"{self.etat} → {etat}" + (f" : {raison}" if raison else "")))
         self.etat, self.t_etat, self.t_demande = etat, t, -1e9
         self.t_stable_depuis = None
+        self.t_ralliement_memoire = None
         if etat in FINAUX:
             self.raison = raison
 
@@ -324,19 +329,34 @@ class Machine:
         return None
 
     def _memoriser(self, o):
-        """Position ENU de chaque ArUco vu, pour y revenir s'il sort du champ."""
-        if o.position is None:
-            return
-        for ident in o.mesures:
+        """Position ENU de chaque ArUco confirmé, pour y revenir s'il sort du champ.
+
+        Ne mémorise qu'une fois par nouvelle capture et exige soit un suivi actif, soit une
+        cible confirmée : une détection isolée ne doit pas détourner la recherche, ni une
+        position EKF figée faire reculer le point mémorisé pendant la fenêtre `perte_cible`."""
+        for ident, me in o.mesures.items():
+            if not self.fraiche(o, ident):
+                continue
+            if me.t_capture == self.t_derniere_mesure_memo.get(ident):
+                continue
+            confirme = (self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
+                        or (ident in self.t_vue_depuis
+                            and me.t_capture - self.t_vue_depuis[ident] >= self.r.duree_confirmation))
+            if not confirme:
+                continue
             e = self.ecart(o, ident)
             if e is None:
                 continue
-            me = o.mesures[ident]
-            # Position du drone à la capture, reconstituée avec la vitesse.
-            retard = max(0.0, o.t - me.t_capture)
-            vx, vy = (o.vitesse.x, o.vitesse.y) if o.vitesse is not None else (0.0, 0.0)
-            px, py = o.position.x - vx * retard, o.position.y - vy * retard
+            if me.position is not None:
+                px, py = me.position.x, me.position.y
+            elif o.position is not None:
+                retard = min(max(0.0, o.t - me.t_capture), 0.25)
+                vx, vy = (o.vitesse.x, o.vitesse.y) if o.vitesse is not None else (0.0, 0.0)
+                px, py = o.position.x - vx * retard, o.position.y - vy * retard
+            else:
+                continue
             self.memoire[ident] = (px + e[0], py + e[1])
+            self.t_derniere_mesure_memo[ident] = me.t_capture
 
     def forcer_atterrissage(self, t):
         """Demande de l'opérateur (/mission/atterrir). Sans effet hors vol."""
@@ -513,16 +533,22 @@ class Machine:
             return
 
         if ident in self.memoire:
-            # Déjà vu : on y retourne. Si on y est sans le voir, on l'oublie et on balaie.
+            # Déjà vu : on y retourne. Si on y est (ou après delai_memoire) sans le voir, on balaie.
+            if self.t_ralliement_memoire is None:
+                self.t_ralliement_memoire = o.t
             mx, my = self.memoire[ident]
             ex, ey = mx - o.position.x, my - o.position.y
-            if math.hypot(ex, ey) < 0.15 and o.t - self.t_etat > self.r.retour_recherche:
+            if ((math.hypot(ex, ey) < 0.15 and o.t - self.t_etat > self.r.retour_recherche)
+                    or o.t - self.t_ralliement_memoire > self.r.delai_memoire):
                 del self.memoire[ident]
+                self.t_ralliement_memoire = None
                 cmds.append(Journal(f"ArUco {ident} absent de sa position mémorisée, balayage"))
             else:
                 vx, vy = saturer(self.r.gain_xy * ex, self.r.gain_xy * ey, self.r.vitesse_recherche)
                 cmds.append(ConsigneVitesse(vx, vy, vz))
                 return
+        else:
+            self.t_ralliement_memoire = None
 
         # Balayage de la ligne du cap de décollage : aller, puis retour au départ.
         cx, cy = self.cap

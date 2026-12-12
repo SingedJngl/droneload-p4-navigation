@@ -276,3 +276,97 @@ def test_mission4_tient_le_centrage_avant_de_descendre():
 def test_missions_1_et_2_inchangees():
     assert m.plan_mission(1) == [m.Poser(0, "A")]
     assert m.plan_mission(2, "B") == [m.Larguer(1), m.Poser(0, "B")]
+
+
+# --------------------------------- non-régression dérive GUIDED (logs 74/79)
+
+def _machine_en_recherche(r=None):
+    """Amène une machine de mission 1 jusqu'en RECHERCHE, cap Est (0 rad), départ (0, 0)."""
+    r = r or reglages()
+    machine = m.Machine(r, m.plan_mission(1))
+    att = (0.0, 0.0, 0.0, 1.0)
+    etapes = [
+        m.Observation(t=0.0, connecte=True, demarrage=True),
+        m.Observation(t=0.1, connecte=True, origine_recue=True, position=Vecteur(0.0, 0.0, 0.0)),
+        m.Observation(t=0.2, connecte=True, mode="GUIDED", position=Vecteur(0.0, 0.0, 0.0)),
+        m.Observation(t=0.3, connecte=True, arme=True, mode="GUIDED",
+                      position=Vecteur(0.0, 0.0, 0.0), attitude=att),
+        m.Observation(t=1.0, connecte=True, arme=True, mode="GUIDED",
+                      position=Vecteur(0.0, 0.0, 1.5), attitude=att, hauteur_telemetre=1.5),
+    ]
+    for o in etapes:
+        machine.pas(o)
+    assert machine.etat == m.RECHERCHE
+    return machine, att
+
+
+def test_detection_isolee_ne_detourne_pas_la_recherche():
+    """Une détection isolée (< duree_confirmation) ne doit ni mémoriser ni faire reculer."""
+    machine, att = _machine_en_recherche()
+    # Cible entrevue une seule trame derrière à droite : ne doit pas détourner le balayage.
+    me = m.Mesure(Vecteur(-0.5, -0.4, -1.5), t_capture=1.2, attitude=att,
+                  position=Vecteur(0.2, 0.0, 1.5))
+    cmds = machine.pas(m.Observation(
+        t=1.2, connecte=True, arme=True, mode="GUIDED",
+        position=Vecteur(0.2, 0.0, 1.5), attitude=att, hauteur_telemetre=1.5,
+        mesures={0: me}))
+    assert 0 not in machine.memoire
+    vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+    assert vit.vx > 0.2
+
+
+def test_memoire_ne_derive_pas_sur_pose_figee():
+    """Répéter une même capture avec o.position figée ne doit pas faire reculer memoire[0]."""
+    r = reglages()
+    machine, att = _machine_en_recherche(r)
+    pos = Vecteur(0.5, 0.0, 1.5)
+    # Confirmation sur duree_confirmation (0,5 s) pour autoriser la mémorisation.
+    for k in range(12):
+        t = 2.0 + k * 0.05
+        me = m.Mesure(Vecteur(0.4, 0.0, -1.5), t_capture=t, attitude=att, position=pos)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED", position=pos,
+            vitesse=Vecteur(0.0, 0.0, 0.0), attitude=att, hauteur_telemetre=1.5,
+            mesures={0: me}))
+    assert 0 in machine.memoire
+    memo_initiale = machine.memoire[0]
+    derniere_me = m.Mesure(Vecteur(0.4, 0.0, -1.5), t_capture=2.55, attitude=att)
+    for k in range(1, 9):
+        machine.pas(m.Observation(
+            t=2.55 + k * 0.05, connecte=True, arme=True, mode="GUIDED", position=pos,
+            vitesse=Vecteur(-0.5, 0.3, 0.0), attitude=att, hauteur_telemetre=1.5,
+            mesures={0: derniere_me}))
+    assert machine.memoire[0] == memo_initiale
+
+
+def test_memoire_utilise_position_a_la_capture():
+    """Mesure.position prime sur o.position pour éviter le décalage quand la pose retarde."""
+    machine, att = _machine_en_recherche()
+    machine._passer(m.APPROCHE, 2.0, [])
+    me = m.Mesure(Vecteur(0.3, 0.0, -1.5), t_capture=2.05, attitude=att,
+                  position=Vecteur(1.0, 2.0, 1.5))
+    machine.pas(m.Observation(
+        t=2.1, connecte=True, arme=True, mode="GUIDED",
+        position=Vecteur(5.0, 5.0, 1.5), vitesse=Vecteur(0.0, 0.0, 0.0),
+        attitude=att, hauteur_telemetre=1.5, mesures={0: me}))
+    assert machine.memoire[0] == pytest.approx((1.3, 2.0), abs=0.05)
+
+
+def test_memoire_expire_si_position_ekf_figee():
+    """Si la position EKF reste figée plus de delai_memoire, la mémoire est oubliée."""
+    r = reglages()
+    machine, att = _machine_en_recherche(r)
+    machine.memoire[0] = (1.0, 0.0)
+    pos_figee = Vecteur(0.0, 0.0, 1.5)
+    journaux = []
+    t = 2.0
+    while t <= 2.0 + r.delai_memoire + 0.2:
+        cmds = machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED", position=pos_figee,
+            attitude=att, hauteur_telemetre=1.5))
+        journaux.extend(c.texte for c in cmds if isinstance(c, m.Journal))
+        t += 0.2
+    assert 0 not in machine.memoire
+    assert any("absent de sa position mémorisée" in txt for txt in journaux)
+    vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+    assert vit.vx > 0.2
