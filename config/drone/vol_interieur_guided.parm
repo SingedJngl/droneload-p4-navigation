@@ -1,0 +1,26 @@
+# Paramètres Pixhawk pour le vol autonome intérieur (GUIDED sans GPS sur optical flow).
+# Statut : PROPOSÉ, non testé en vol.
+# Raison : corrige les causes matérielles et de télémétrie observées dans les logs 74 et 79
+# (sauts de cap magnétique de 20 à 40° au décollage et flux MAVLink vers le Pi à 2 Hz).
+# Charger dans Mission Planner (Config > Full Parameter List > Load from file), puis redémarrer.
+
+# Cap géré par les gyros seuls (pas de fusion magnétique dans l'EKF3).
+# Raison : les câbles de puissance créent 117 à 158 mG d'anomalie à 20 A et font sauter le cap.
+EK3_SRC1_YAW 0
+
+# Désactive la boussole interne (à réactiver avec une boussole externe sur mât pour un vol GPS).
+# Raison : évite les blocages PreArm (Check mag field) près du béton armé en intérieur.
+COMPASS_USE 0
+
+# Cadences de télémétrie sur TELEM2 (SERIAL2 = MAV2, lien vers le Pi 5 à 921600 bauds).
+# Raison : sans ces taux, MAVROS ne reçoit la position, l'attitude et le télémètre qu'à 2 Hz.
+MAV2_POSITION 20
+MAV2_EXTRA1 20
+MAV2_EXTRA2 10
+MAV2_EXTRA3 20
+MAV2_EXT_STAT 5
+
+# Reprise pilote en LAND : descend tout de suite si aucune cible ArUco n'est vue.
+# Raison : avec PLND_STRICT=1, la Pixhawk reste immobile ~7 s (PrecLand: Failsafe Measures).
+# Remettre à 1 uniquement si l'exigence stricte sur cible est voulue après validation du posé.
+PLND_STRICT 0

@@ -42,6 +42,10 @@ from .geometrie import Vecteur, angles_landing_target
 MAV_FRAME_BODY_FRD = 12           # valeur MAVLink ; les constantes de LandingTarget.msg sont décalées
 LANDING_TARGET_TYPE_VISION_FIDUCIAL = 2
 MAV_CMD_DO_GRIPPER = 211
+MAV_CMD_SET_MESSAGE_INTERVAL = 511
+FLUX_MESSAGES = ((30, 30.0), (32, 20.0), (132, 20.0), (49, 1.0))
+CADENCE_POSE_MIN_HZ = 10.0
+PERIODE_DEMANDE_FLUX = 5.0
 
 
 def reglages_depuis_parametres(noeud):
@@ -86,7 +90,10 @@ class NoeudMission(Node):
         self.mesures = {}
         self.id_suivi = None                        # ArUco relayé en LANDING_TARGET
         self.attitudes = deque(maxlen=100)          # (temps, quaternion) pour dater l'attitude
+        self.positions = deque(maxlen=100)          # (temps, Vecteur) pour dater la position
+        self.t_poses = deque(maxlen=40)             # instants de réception de pose (cadence)
         self.t_flux = -1e9
+        self.flux_demandes = False
         self.forcer_atterrissage = False
         self.dernier_etat_publie = None
 
@@ -137,9 +144,12 @@ class NoeudMission(Node):
 
     def _sur_pose(self, msg):
         self.pose = msg
+        t = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
+        pp = msg.pose.position
         q = msg.pose.orientation
-        self.attitudes.append((Time.from_msg(msg.header.stamp).nanoseconds / 1e9,
-                               (q.x, q.y, q.z, q.w)))
+        self.attitudes.append((t, (q.x, q.y, q.z, q.w)))
+        self.positions.append((t, Vecteur(pp.x, pp.y, pp.z)))
+        self.t_poses.append(self.maintenant())
 
     def _sur_vitesse(self, msg):
         v = msg.twist.linear
@@ -160,15 +170,22 @@ class NoeudMission(Node):
             self.get_logger().info("Origine EKF confirmée par la Pixhawk")
         self.origine_recue = True
 
-    def _attitude_a(self, t):
-        if not self.attitudes:
+    @staticmethod
+    def _plus_proche(echantillons, t):
+        if not echantillons:
             return None
-        return min(self.attitudes, key=lambda a: abs(a[0] - t))[1]
+        return min(echantillons, key=lambda e: abs(e[0] - t))[1]
+
+    def _attitude_a(self, t):
+        return self._plus_proche(self.attitudes, t)
+
+    def _position_a(self, t):
+        return self._plus_proche(self.positions, t)
 
     def _sur_cible(self, ident, msg):
         t = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
         v = Vecteur(msg.point.x, msg.point.y, msg.point.z)
-        self.mesures[ident] = m.Mesure(v, t, self._attitude_a(t))
+        self.mesures[ident] = m.Mesure(v, t, self._attitude_a(t), self._position_a(t))
         if ident == self.id_suivi:
             self._relayer_landing_target(msg, v)
 
@@ -239,13 +256,42 @@ class NoeudMission(Node):
             texte = self.machine.etat + (f" ({self.machine.raison})" if self.machine.raison else "")
             self.pub_etat.publish(String(data=texte))
 
+    def _cadence_pose(self, t):
+        """Cadence mesurée de `/mavros/local_position/pose` sur les 2 dernières secondes (Hz)."""
+        recents = [ts for ts in self.t_poses if t - ts <= 2.0]
+        if len(recents) < 2 or t - recents[-1] > 1.0:
+            return 0.0
+        duree = recents[-1] - recents[0]
+        return (len(recents) - 1) / duree if duree > 1e-3 else 0.0
+
     def _demander_flux(self, o):
-        """ArduPilot n'émet la position que si on la demande (piège noté dans sitl/README.md)."""
-        if o.connecte and (self.pose is None or self.vitesse is None) and o.t - self.t_flux > 3.0:
-            self.t_flux = o.t
-            if self.srv_flux.service_is_ready():
-                self.srv_flux.call_async(StreamRate.Request(stream_id=0, message_rate=20,
-                                                            on_off=True))
+        """Force les flux à 20 Hz au démarrage et les redemande si la cadence tombe sous 10 Hz."""
+        if not o.connecte:
+            self.flux_demandes = False
+            return
+        if o.t - self.t_flux < PERIODE_DEMANDE_FLUX:
+            return
+        cadence = self._cadence_pose(o.t)
+        if not (not self.flux_demandes or self.pose is None or self.vitesse is None
+                or cadence < CADENCE_POSE_MIN_HZ):
+            return
+        prete_cmd = self.srv_commande.service_is_ready()
+        prete_flux = self.srv_flux.service_is_ready()
+        if not (prete_cmd or prete_flux):
+            return
+        self.t_flux = o.t
+        if self.flux_demandes and self.pose is not None and cadence < CADENCE_POSE_MIN_HZ:
+            self.get_logger().warning(
+                f"Cadence de pose basse ({cadence:.1f} Hz), nouvelle demande de flux à 20 Hz")
+        if prete_cmd:
+            for msg_id, hz in FLUX_MESSAGES:
+                self.srv_commande.call_async(CommandLong.Request(
+                    command=MAV_CMD_SET_MESSAGE_INTERVAL,
+                    param1=float(msg_id), param2=1e6 / hz))
+        if prete_flux:
+            self.srv_flux.call_async(StreamRate.Request(
+                stream_id=0, message_rate=20, on_off=True))
+        self.flux_demandes = True
 
     def _appeler(self, client, requete, texte):
         if not client.service_is_ready():
