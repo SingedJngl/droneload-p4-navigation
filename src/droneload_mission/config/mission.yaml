@@ -34,7 +34,9 @@
 
 /mission:
   ros__parameters:
-    mission: 1                        # 1 : posé sur l'ArUco 0. 2 : largage sur l'ArUco 1, posé sur l'ArUco 0
+    # 1 : posé sur l'ArUco 0. 2 : largage sur l'ArUco 1, posé sur l'ArUco 0.
+    # 3 : décollage et posé sur place, sans vision. 4 : décollage sur l'ArUco 0 et posé dessus, sans recherche.
+    mission: 1
     methode_pose: A                   # A precision landing (ArduPilot) | B descente en GUIDED
     demarrage_auto: false             # true : la mission part dès que la liaison est prête
     hauteur_vol: 1.5                  # [D] 09/12, décollage, recherche, approche
@@ -67,6 +69,9 @@
     # Sécurité
     tension_atterrissage: 3.5         # [P] architecture §3, V par élément
     duree_mission_max: 240.0          # [P]
+    # Missions 3 et 4
+    duree_stationnaire: 5.0           # [P] s de stationnaire (3) ou de centrage tenu sur l'ArUco 0 (4)
+    delai_centrage: 30.0              # [P] s pour tenir ce centrage (4), sinon LAND sur place
     nb_elements_batterie: 4           # [D] LiPo 4S
     origine_latitude: 48.85           # sans importance sans GPS, doit seulement être plausible
     origine_longitude: 2.29

@@ -98,6 +98,12 @@ ros2 launch droneload_mission drone.launch.py mission:=1 \
 # Mission 2 : largage sur l'ArUco 1 à 1,0 m, puis posé sur l'ArUco 0
 ros2 launch droneload_mission drone.launch.py mission:=2 \
   fichier_calibration:=$HOME/calib_imx708/calibration_imx708_2026-12-09.yaml
+# Mission 3 : décollage à 1,5 m, stationnaire 5 s, posé sur place (sans vision)
+ros2 launch droneload_mission drone.launch.py mission:=3 \
+  fichier_calibration:=$HOME/calib_imx708/calibration_imx708_2026-12-09.yaml
+# Mission 4 : drone posé sur l'ArUco 0, décollage, centrage 5 s, posé sur l'ArUco 0 (sans recherche)
+ros2 launch droneload_mission drone.launch.py mission:=4 \
+  fichier_calibration:=$HOME/calib_imx708/calibration_imx708_2026-12-09.yaml
 ```
 
 - `fichier_calibration` est obligatoire : sans lui, `/vision` refuse de démarrer.

@@ -3,6 +3,8 @@
     ros2 launch droneload_mission drone.launch.py
     ros2 launch droneload_mission drone.launch.py mission:=1
     ros2 launch droneload_mission drone.launch.py mission:=2 gcs_url:=udp://@IP_DU_PC:14550
+    ros2 launch droneload_mission drone.launch.py mission:=3   # décollage et posé sur place
+    ros2 launch droneload_mission drone.launch.py mission:=4   # décollage et posé sur l'ArUco 0
 
 La mission attend ensuite `ros2 service call /mission/demarrer std_srvs/srv/Trigger`.
 """
@@ -27,7 +29,8 @@ def generate_launch_description():
                               description="UART du Pi relié à TELEM2 (débit à aligner sur SERIAL2_BAUD)"),
         DeclareLaunchArgument("gcs_url", default_value="",
                               description="relais vers Mission Planner, ex. udp://@IP_DU_PC:14550"),
-        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé"),
+        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé, 3 décollage et posé sur place, "
+                                          "4 décollage et posé sur l'ArUco 0 sans recherche"),
         DeclareLaunchArgument("methode_pose", default_value="A"),
         DeclareLaunchArgument("source", default_value="picamera2"),
         DeclareLaunchArgument("fichier_calibration", default_value="",

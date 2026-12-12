@@ -2,7 +2,11 @@
 
 Paramètre `mission` :
 - 1 : décollage à 1,5 m, recherche de l'ArUco 0 devant le nez, precision landing dessus ;
-- 2 : largage sur l'ArUco 1 à 1,0 m, remontée, puis precision landing sur l'ArUco 0.
+- 2 : largage sur l'ArUco 1 à 1,0 m, remontée, puis precision landing sur l'ArUco 0 ;
+- 3 : décollage à la hauteur de vol, stationnaire au-dessus du point de décollage, LAND sur place
+  (sans vision) ;
+- 4 : décollage posé sur l'ArUco 0, centrage dessus à la hauteur de vol, puis posé dessus (sans
+  recherche ; ArUco non vu ou perdu = LAND sur place).
 
 Entrées : état, position, vitesse et attitude de la Pixhawk par MAVROS, télémètre, batterie,
 `/vision/cible_<id>` pour chaque ArUco du plan. Sorties : appels de service MAVROS, consignes
@@ -99,7 +103,7 @@ class NoeudMission(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(GeoPointStamped, "/mavros/global_position/gp_origin",
                                  self._sur_origine, qos_profile_sensor_data)
-        for ident in sorted({e.ident for e in self.plan}):
+        for ident in sorted({e.ident for e in self.plan if e.ident is not None}):
             self.create_subscription(PointStamped, f"/vision/cible_{ident}",
                                      lambda msg, i=ident: self._sur_cible(i, msg), 10)
 
@@ -119,7 +123,8 @@ class NoeudMission(Node):
         self.create_service(Trigger, "/mission/demarrer", self._demarrer)
         self.create_service(Trigger, "/mission/atterrir", self._atterrir)
         self.create_timer(1.0 / frequence, self._pas)
-        etapes = ", ".join(f"{type(e).__name__} ArUco {e.ident}" for e in self.plan)
+        etapes = ", ".join(type(e).__name__ + (f" ArUco {e.ident}" if e.ident is not None else "")
+                           for e in self.plan)
         self.get_logger().info(f"Mission {numero} prête ({etapes}). En attente de /mission/demarrer.")
 
     # ------------------------------------------------------------ entrées
