@@ -48,8 +48,8 @@
     duree_confirmation: 0.5           # [P]
     duree_recherche_max: 40.0         # [P] s par étape
     # Approche et centrage en GUIDED
-    gain_xy: 0.8                      # [P]
-    vitesse_xy_max: 0.3               # [P]
+    gain_xy: 0.5                      # [P] réduit de 0,8 à 0,5 pour amortir le centrage
+    vitesse_xy_max: 0.20              # [P] réduit de 0,3 à 0,20 m/s (au-dessus du cran H-Flow ~0,16 m/s à 1,5 m)
     gain_z: 1.0                       # [P]
     vitesse_z_max: 0.3                # [P]
     zone_morte: 0.03                  # [P]
