@@ -64,7 +64,7 @@ class NoeudVision(Node):
         pos = p("position_camera", [0.0, 0.0, 0.0]).value
         self.position_camera = Vecteur(*[float(v) for v in pos])
         self.source_hauteur = p("source_hauteur", "telemetre").value   # telemetre | aruco
-        self.topic_telemetre = p("topic_telemetre", "/mavros/distance_sensor/rangefinder_pub").value
+        self.topic_telemetre = p("topic_telemetre", "/mavros/rangefinder_pub").value
         self.decalage_hauteur = p("decalage_hauteur_camera", 0.0).value
         self.cadence_image = p("cadence_image_annotee_hz", 5.0).value
 

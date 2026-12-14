@@ -11,6 +11,7 @@ def test_charger_parametres_vision_applique_surcharges():
         "fichier_calibration": "/tmp/calib.yaml",
     })
     assert p["position_camera"] == [0.13, 0.0, -0.07]
+    assert p["topic_telemetre"] == "/mavros/rangefinder_pub"
     assert p["rotation_image_deg"] == 90.0
     assert p["taille_marqueur"] == 0.228
     assert p["source"] == "ros"
@@ -23,6 +24,7 @@ def test_charger_parametres_mission_applique_surcharges():
         "methode_pose": "B",
     })
     assert p["position_camera"] == [0.13, 0.0, -0.07]
+    assert p["topic_telemetre"] == "/mavros/rangefinder_pub"
     assert p["gain_xy"] == 0.5
     assert p["vitesse_xy_max"] == 0.20
     assert p["mission"] == 4
