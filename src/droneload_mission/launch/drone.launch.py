@@ -13,16 +13,35 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+from droneload_mission.parametres import charger_parametres
+
+
+def _noeuds_mission(contexte):
+    reglages = LaunchConfiguration("reglages").perform(contexte)
+    params_vision = charger_parametres(reglages, "vision", {
+        "source": LaunchConfiguration("source").perform(contexte),
+        "fichier_calibration": LaunchConfiguration("fichier_calibration").perform(contexte),
+    })
+    params_mission = charger_parametres(reglages, "mission", {
+        "mission": int(LaunchConfiguration("mission").perform(contexte)),
+        "methode_pose": LaunchConfiguration("methode_pose").perform(contexte),
+    })
+    return [
+        Node(package="droneload_mission", executable="vision", name="vision",
+             output="screen", parameters=[params_vision]),
+        Node(package="droneload_mission", executable="mission", name="mission",
+             output="screen", parameters=[params_mission]),
+    ]
 
 
 def generate_launch_description():
     paquet = get_package_share_directory("droneload_mission")
     mavros = get_package_share_directory("mavros")
-    reglages = LaunchConfiguration("reglages")
 
     return LaunchDescription([
         DeclareLaunchArgument("fcu_url", default_value="/dev/ttyAMA0:921600",
@@ -51,14 +70,5 @@ def generate_launch_description():
                  "tgt_system": 1, "tgt_component": 1, "fcu_protocol": "v2.0"},
             ],
         ),
-        Node(
-            package="droneload_mission", executable="vision", name="vision", output="screen",
-            parameters=[reglages, {"source": LaunchConfiguration("source"),
-                                   "fichier_calibration": LaunchConfiguration("fichier_calibration")}],
-        ),
-        Node(
-            package="droneload_mission", executable="mission", name="mission", output="screen",
-            parameters=[reglages, {"mission": LaunchConfiguration("mission"),
-                                   "methode_pose": LaunchConfiguration("methode_pose")}],
-        ),
+        OpaqueFunction(function=_noeuds_mission),
     ])

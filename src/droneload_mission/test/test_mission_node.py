@@ -188,6 +188,14 @@ def test_demander_flux_force_cadence_si_pose_2hz(noeud_module):
     assert all(c.command == noeud_module.MAV_CMD_SET_MESSAGE_INTERVAL for c in cmds)
     assert [(int(c.param1), round(1e6 / c.param2, 1)) for c in cmds] == list(
         noeud_module.FLUX_MESSAGES)
+    assert noeud.srv_flux.appels == []
+
+
+def test_demander_flux_repli_stream_rate_si_commande_indisponible(noeud_module):
+    noeud = noeud_module.NoeudMission()
+    noeud.srv_commande.prete = False
+    noeud._demander_flux(m.Observation(t=5.0, connecte=True))
+    assert noeud.srv_commande.appels == []
     assert len(noeud.srv_flux.appels) == 1
     assert noeud.srv_flux.appels[0].message_rate == 20
 
@@ -214,7 +222,7 @@ def test_demander_flux_stable_a_20hz_puis_redemande_si_chute(noeud_module):
         noeud._sur_pose(_pose(t))
     noeud._demander_flux(m.Observation(t=21.1, connecte=True))
     assert len(noeud.srv_commande.appels) == len(noeud_module.FLUX_MESSAGES)
-    assert len(noeud.srv_flux.appels) == 1
+    assert noeud.srv_flux.appels == []
     assert any("Cadence de pose basse" in w for w in noeud.get_logger().warnings)
 
 
