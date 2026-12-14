@@ -116,6 +116,7 @@ class Banc:
                 mesures[i] = me
         return m.Observation(
             t=self.t, connecte=self.t_hb is not None and self.t - self.t_hb < 1.5,
+            t_etat_mavros=self.t_hb,      # comme /mission : PERTE_LIAISON datée du dernier HEARTBEAT
             arme=self.arme, mode=self.mode, position=self.pos, vitesse=self.vit,
             attitude=self.att,
             hauteur_telemetre=self.h if self.t_h is not None and self.t - self.t_h < 0.5 else None,

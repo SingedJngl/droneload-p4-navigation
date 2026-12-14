@@ -25,7 +25,7 @@ Raison : après les échecs en vol des missions complètes, on sépare les diffi
 
 **Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas à la fin de la mission 3, et en mission 4 si l'ArUco n'est pas vu. Observé en SITL.
 
-**Testé le 11/12, hors ROS et en SITL sans GPS** (ArduCopter 4.7.2, `config/sitl_sans_gps.parm`, `sitl/banc_sitl.py`). Pas sous ROS 2, jamais en vol.
+**Testé le 11/12, hors ROS et en SITL sans GPS** (ArduCopter 4.7.2, `config/sitl_sans_gps.parm`, `sitl/banc_sitl.py`). Pas sous ROS 2, jamais en vol. Ces essais précèdent les corrections du 14/12 (liaison, annulation, fraîcheur des mesures, balayage) : à refaire.
 
 | Essai SITL | Résultat (écart vrai, pas EKF) |
 |---|---|
@@ -81,9 +81,10 @@ Le servo est sur **MAIN 5** : `config/drone/largueur.parm` (SERVO5_FUNCTION = 28
 ## Surveillances, dans tous les états de vol
 
 - **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien. C'est la reprise par l'inter de mode.
-- **Plus d'état MAVROS pendant 2 s** : `PERTE_LIAISON`. ArduPilot arrête les consignes de vitesse au bout de 3 s ; le pilote reprend.
+- **Dernier `/mavros/state` reçu il y a plus de 2,5 s** (ou Pixhawk déconnectée selon MAVROS) : `PERTE_LIAISON`, la mission n'envoie plus rien. Le seuil part de l'âge réel de l'état. Raisons : MAVROS ne publie cet état qu'au HEARTBEAT, à 1 Hz, et 2,5 s tolèrent un HEARTBEAT manqué ; la mission abandonne avant qu'ArduPilot n'arrête la dernière consigne de vitesse (`GUID_TIMEOUT`, 3 s). Le pilote reprend.
 - **Désarmé en vol** : `ECHEC`.
-- **Batterie sous 3,5 V par élément**, **mission de plus de 240 s** ou **ArUco non trouvé** : atterrissage sur place, sans larguer.
+- **Mission de plus de 240 s** ou **ArUco non trouvé** : atterrissage sur place, sans larguer.
+- **Batterie faible** : posé par le failsafe d'ArduPilot (config de référence : `BATT_LOW_VOLT` 14,4 V tenu `BATT_LOW_TIMER` 10 s, `BATT_FS_LOW_ACT` LAND). Le seuil de `/mission` est désactivé : `tension_atterrissage` vaut 0 dans `mission.yaml` (décision du 14/12). Raisons : il ferait doublon, et sans filtrage, un creux de tension en montée suffirait à le déclencher. S'il est remis, `/mission` prend `cell_voltage` seulement s'il donne une tension par élément ; sinon, la tension du pack divisée par `nb_elements_batterie`.
 - **ArUco perdu plus de 3 s** pendant l'approche ou la descente : retour en recherche (position mémorisée).
 
 ## Sur le Pi 5
@@ -103,9 +104,17 @@ Argument obligatoire avec la caméra du Pi : `fichier_calibration:=/chemin/calib
 
 Arguments utiles : `methode_pose:=B`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission Planner en Wi-Fi), `source:=v4l2`.
 
+`/mission/demarrer` répond `success: false`, sans rien retenir, si MAVROS n'est pas connecté à la Pixhawk ou si la mission est déjà lancée ou finie. Raison : un démarrage retenu sans liaison partirait au retour de la liaison, sans nouvelle demande. Le service ne regarde pas `/vision` : la mission 3 démarre sans elle.
+
 Pannes de la vision (contrat v4, `docs/interface-vision-mission.md`) : si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux.
 
-Suivi pendant le vol : `/mission/etat` et `/vision/etat`. Atterrissage sur place demandé par l'opérateur : `ros2 service call /mission/atterrir std_srvs/srv/Trigger`.
+Suivi pendant le vol : `/mission/etat` et `/vision/etat`. `/mission/etat` n'est publié qu'aux changements d'état, en TRANSIENT_LOCAL. Raison : un abonné qui arrive après coup reçoit quand même les derniers états. Avec `ros2 topic echo`, ajouter `--qos-durability transient_local --qos-reliability reliable`.
+
+Atterrissage demandé par l'opérateur : `ros2 service call /mission/atterrir std_srvs/srv/Trigger`. La réponse dit ce qui est fait :
+- en vol : LAND sur place, sans larguer ;
+- avant l'armement : mission `ANNULEE`, rien n'est envoyé à la Pixhawk ;
+- pendant `ARMEMENT` : état `ANNULATION`. L'armement peut prendre après la demande, car l'état armé n'arrive qu'au HEARTBEAT suivant. Vu armé, `/mission` envoie un désarmement sans forçage, répété jusqu'à confirmation. Raison du non-forçage : ArduPilot refuse alors de désarmer un drone qui n'est pas posé. Vu désarmé, liaison tenue, pendant 6 s (`attente_annulation` : accusé MAVROS 5 s, plus un HEARTBEAT) : `ANNULEE`. Vu armé dans un autre mode que GUIDED : `REPRISE_MANUELLE`, rien n'est envoyé, car le pilote ou un failsafe a la main. Rien de conclu 30 s après la demande (`delai_armement`) : `ECHEC`, désarmer à la radio ;
+- mission finie, posé ou annulation déjà en cours : `success: false`, rien ne change.
 
 **Picamera2 sous Ubuntu 24.04 : à vérifier.** Picamera2 et la version de libcamera pour le Pi 5 sont fournies par Raspberry Pi OS, pas par Ubuntu. Sous Ubuntu 24.04, il faut compiler la libcamera de Raspberry Pi (`github.com/raspberrypi/libcamera`, pipelines `rpi/vc4,rpi/pisp`, option `-Dpycamera=enabled`) et libpisp, puis installer Picamera2 sans laisser pip mettre numpy à jour. Raison : `cv_bridge` d'apt est compilé pour le numpy 1.26 d'Ubuntu. Contrôle : `cam -l` liste l'imx708, et la liste des modes de Picamera2 contient 2304 × 1296.
 

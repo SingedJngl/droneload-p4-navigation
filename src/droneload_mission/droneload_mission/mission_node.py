@@ -14,13 +14,16 @@ GUIDED, ordre de la pince (MAV_CMD_DO_GRIPPER) et, pour l'ArUco de posé, relais
 LANDING_TARGET vers le precision landing d'ArduPilot.
 
 Démarrage : `ros2 service call /mission/demarrer std_srvs/srv/Trigger` (ou paramètre
-`demarrage_auto`). Atterrissage sur place demandé par l'opérateur : `/mission/atterrir`. Le
-pilote de sécurité reprend la main à tout instant en changeant de mode sur la radio : la mission
-le détecte et n'envoie plus rien.
+`demarrage_auto`). Refusé tant que MAVROS n'est pas connecté à la Pixhawk. Atterrissage sur
+place demandé par l'opérateur : `/mission/atterrir`. Avant le décollage, il annule la mission
+(désarmement si l'armement a pris) ; il répond `success: false` si la mission est finie ou si
+un posé ou une annulation est déjà en cours. Le pilote de sécurité reprend la main à tout
+instant en changeant de mode sur la radio : la mission le détecte et n'envoie plus rien.
 """
 
 import dataclasses
 import math
+import traceback
 from collections import deque
 
 import rclpy
@@ -46,6 +49,12 @@ MAV_CMD_SET_MESSAGE_INTERVAL = 511
 FLUX_MESSAGES = ((30, 30.0), (32, 20.0), (132, 20.0), (1, 2.0), (49, 1.0))
 CADENCE_POSE_MIN_HZ = 10.0
 PERIODE_DEMANDE_FLUX = 5.0
+# Âge maximal de la pose et de la vitesse EKF : 10 périodes du flux à 20 Hz. Au-delà, la
+# machine les reçoit à None, comme si elles manquaient.
+AGE_MAX_POSE = 0.5
+# Écart maximal entre une capture et la pose qui la date : 2 périodes à 20 Hz. Au-delà, la
+# mesure part sans attitude ni position à la capture, plutôt qu'avec une pose d'un autre instant.
+ECART_MAX_DATATION = 0.1
 
 
 def reglages_depuis_parametres(noeud):
@@ -82,11 +91,14 @@ class NoeudMission(Node):
         self.etat_mavros = None
         self.t_etat_mavros = None
         self.pose = None
+        self.t_pose = None                          # réception de la dernière pose
         self.vitesse = None
+        self.t_vitesse = None                       # réception de la dernière vitesse
         self.hauteur_telemetre = None
         self.t_telemetre = None
         self.tension = None
         self.origine_recue = False
+        self.t_origine = None                       # premier envoi de l'origine EKF
         self.mesures = {}
         self.id_suivi = None                        # ArUco relayé en LANDING_TARGET
         self.attitudes = deque(maxlen=100)          # (temps, quaternion) pour dater l'attitude
@@ -94,7 +106,6 @@ class NoeudMission(Node):
         self.t_poses = deque(maxlen=40)             # instants de réception de pose (cadence)
         self.t_flux = -1e9
         self.flux_demandes = False
-        self.forcer_atterrissage = False
         self.dernier_etat_publie = None
 
         qos_etat = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
@@ -119,7 +130,9 @@ class NoeudMission(Node):
         self.pub_position = self.create_publisher(PoseStamped, "/mavros/setpoint_position/local", 10)
         self.pub_vitesse = self.create_publisher(TwistStamped, "/mavros/setpoint_velocity/cmd_vel", 10)
         self.pub_cible_fc = self.create_publisher(LandingTarget, "/mavros/landing_target/raw", 10)
-        self.pub_etat = self.create_publisher(String, "/mission/etat", 10)
+        # Publié au changement seulement : TRANSIENT_LOCAL rend l'état courant à un abonné
+        # arrivé après coup (ros2 topic echo lancé en cours de mission).
+        self.pub_etat = self.create_publisher(String, "/mission/etat", qos_etat)
 
         self.srv_mode = self.create_client(SetMode, "/mavros/set_mode")
         self.srv_armement = self.create_client(CommandBool, "/mavros/cmd/arming")
@@ -143,25 +156,30 @@ class NoeudMission(Node):
         self.etat_mavros, self.t_etat_mavros = msg, self.maintenant()
 
     def _sur_pose(self, msg):
-        self.pose = msg
+        self.pose, self.t_pose = msg, self.maintenant()
         t = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
         pp = msg.pose.position
         q = msg.pose.orientation
         self.attitudes.append((t, (q.x, q.y, q.z, q.w)))
         self.positions.append((t, Vecteur(pp.x, pp.y, pp.z)))
-        self.t_poses.append(self.maintenant())
+        self.t_poses.append(self.t_pose)
 
     def _sur_vitesse(self, msg):
         v = msg.twist.linear
-        self.vitesse = Vecteur(v.x, v.y, v.z)
+        self.vitesse, self.t_vitesse = Vecteur(v.x, v.y, v.z), self.maintenant()
 
     def _sur_telemetre(self, msg):
         if msg.min_range <= msg.range <= msg.max_range and math.isfinite(msg.range):
             self.hauteur_telemetre, self.t_telemetre = float(msg.range), self.maintenant()
 
     def _sur_batterie(self, msg):
-        if msg.cell_voltage and all(math.isfinite(c) and c > 0 for c in msg.cell_voltage):
-            self.tension = min(msg.cell_voltage)
+        """Tension par élément. Sans mesure par élément, ArduPilot met la tension du pack dans
+        le premier élément de BATTERY_STATUS, et MAVROS publie cell_voltage = [pack]. On ne
+        prend donc cell_voltage que s'il a un élément par cellule (nb_elements_batterie)."""
+        cellules = list(msg.cell_voltage)
+        if (len(cellules) == self.nb_elements
+                and all(math.isfinite(c) and c > 0 for c in cellules)):
+            self.tension = min(cellules)
         elif math.isfinite(msg.voltage) and msg.voltage > 0 and self.nb_elements > 0:
             self.tension = msg.voltage / self.nb_elements
 
@@ -171,10 +189,12 @@ class NoeudMission(Node):
         self.origine_recue = True
 
     @staticmethod
-    def _plus_proche(echantillons, t):
+    def _plus_proche(echantillons, t, ecart_max=ECART_MAX_DATATION):
+        """Échantillon le plus proche de t, s'il en est à moins de ecart_max, sinon None."""
         if not echantillons:
             return None
-        return min(echantillons, key=lambda e: abs(e[0] - t))[1]
+        t_echantillon, valeur = min(echantillons, key=lambda e: abs(e[0] - t))
+        return valeur if abs(t_echantillon - t) <= ecart_max else None
 
     def _attitude_a(self, t):
         return self._plus_proche(self.attitudes, t)
@@ -212,45 +232,77 @@ class NoeudMission(Node):
 
     def _demarrer(self, _req, rep):
         if self.machine.etat != m.ATTENTE:
-            rep.success, rep.message = False, f"mission déjà en cours ({self.machine.etat})"
+            rep.success, rep.message = False, f"mission déjà lancée ou finie ({self.machine.etat})"
+        elif not self._connecte(self.maintenant()):
+            # Sinon la demande resterait mémorisée et la mission partirait seule à la connexion
+            # de MAVROS, peut-être bien plus tard.
+            rep.success, rep.message = False, "MAVROS non connecté à la Pixhawk, démarrage refusé"
         else:
             self.demarrage = True
             rep.success, rep.message = True, "démarrage demandé"
         return rep
 
     def _atterrir(self, _req, rep):
-        self.forcer_atterrissage = True
-        rep.success, rep.message = True, "atterrissage demandé"
+        # Traité ici et non au pas suivant, pour répondre ce qui a vraiment été fait. Pas de
+        # concurrence avec _pas : l'exécuteur de rclpy appelle les deux dans le même fil.
+        try:
+            acceptee, texte, cmds = self.machine.forcer_atterrissage(self.maintenant())
+            for c in cmds:
+                self._executer(c)
+            self._publier_etat()
+        except Exception:  # noqa: BLE001 — une erreur ici ne doit pas arrêter /mission en vol
+            self.get_logger().error("Erreur sur /mission/atterrir :\n" + traceback.format_exc())
+            acceptee, texte = False, "erreur interne, voir le journal de /mission"
+        rep.success, rep.message = acceptee, texte
         return rep
 
     # --------------------------------------------------------------- pas
 
+    def _connecte(self, t):
+        """Pixhawk connectée selon MAVROS, et /mavros/state reçu depuis moins de perte_liaison.
+
+        Même seuil que PERTE_LIAISON dans la machine : l'âge réel de l'état décide des deux.
+        MAVROS ne publie l'état qu'au HEARTBEAT (1 Hz) : un seuil de 1 s clignotait."""
+        e = self.etat_mavros
+        return (e is not None and e.connected and self.t_etat_mavros is not None
+                and t - self.t_etat_mavros <= self.reglages.perte_liaison)
+
     def _observation(self):
         t = self.maintenant()
         e = self.etat_mavros
-        connecte = (e is not None and e.connected and self.t_etat_mavros is not None
-                    and t - self.t_etat_mavros < 1.0)
-        position = attitude = None
-        if self.pose is not None:
+        position = attitude = vitesse = None
+        if self.pose is not None and self.t_pose is not None and t - self.t_pose <= AGE_MAX_POSE:
             pp = self.pose.pose.position
             q = self.pose.pose.orientation
             position, attitude = Vecteur(pp.x, pp.y, pp.z), (q.x, q.y, q.z, q.w)
+        if (self.vitesse is not None and self.t_vitesse is not None
+                and t - self.t_vitesse <= AGE_MAX_POSE):
+            vitesse = self.vitesse
         hauteur = (self.hauteur_telemetre if self.t_telemetre is not None
                    and t - self.t_telemetre < 0.5 else None)
         return m.Observation(
-            t=t, connecte=connecte, arme=bool(e.armed) if e else False,
-            mode=e.mode if e else "", position=position, vitesse=self.vitesse,
+            t=t, connecte=self._connecte(t), t_etat_mavros=self.t_etat_mavros,
+            arme=bool(e.armed) if e else False,
+            mode=e.mode if e else "", position=position, vitesse=vitesse,
             attitude=attitude, hauteur_telemetre=hauteur, tension_element=self.tension,
             origine_recue=self.origine_recue, demarrage=self.demarrage,
             mesures=dict(self.mesures))
 
     def _pas(self):
-        o = self._observation()
-        self._demander_flux(o)
-        cmds = self.machine.forcer_atterrissage(o.t) if self.forcer_atterrissage else []
-        self.forcer_atterrissage = False
-        for c in cmds + self.machine.pas(o):
-            self._executer(c)
+        # Une exception remonterait jusqu'à rclpy.spin et arrêterait /mission, en vol compris.
+        # On la journalise et le pas suivant repart. Sans consigne republiée, ArduPilot arrête
+        # la consigne de vitesse au bout de GUID_TIMEOUT (3 s).
+        try:
+            o = self._observation()
+            self._demander_flux(o)
+            for c in self.machine.pas(o):
+                self._executer(c)
+            self._publier_etat()
+        except Exception:  # noqa: BLE001
+            self.get_logger().error("Erreur dans le pas de mission :\n" + traceback.format_exc(),
+                                    throttle_duration_sec=2.0)
+
+    def _publier_etat(self):
         if self.machine.etat != self.dernier_etat_publie:
             self.dernier_etat_publie = self.machine.etat
             texte = self.machine.etat + (f" ({self.machine.raison})" if self.machine.raison else "")
@@ -265,15 +317,27 @@ class NoeudMission(Node):
         return (len(recents) - 1) / duree if duree > 1e-3 else 0.0
 
     def _demander_flux(self, o):
-        """Force les flux à 20 Hz au démarrage et les redemande si la cadence tombe sous 10 Hz."""
-        if not o.connecte:
+        """Force les flux à 20 Hz au démarrage et les redemande si la cadence tombe sous 10 Hz.
+
+        Chaque demande passe par la file de commandes de MAVROS, celle de l'armement et de la
+        pince : on ne la répète qu'à bon escient.
+        - Les intervalles sont perdus si la Pixhawk redémarre : on les redemande quand MAVROS
+          signale la perte de la Pixhawk (connected faux), pas sur un état seulement en retard.
+        - Sans GPS, aucune pose n'existe avant l'origine EKF : une pose absente n'est anormale
+          qu'une fois des poses reçues, ou PERIODE_DEMANDE_FLUX après l'envoi de l'origine."""
+        e = self.etat_mavros
+        if e is not None and not e.connected:
             self.flux_demandes = False
+        if not o.connecte:
             return
         if o.t - self.t_flux < PERIODE_DEMANDE_FLUX:
             return
         cadence = self._cadence_pose(o.t)
-        if not (not self.flux_demandes or self.pose is None or self.vitesse is None
-                or cadence < CADENCE_POSE_MIN_HZ):
+        pose_attendue = self.pose is not None or (
+            self.t_origine is not None and o.t - self.t_origine >= PERIODE_DEMANDE_FLUX)
+        pose_manquante = pose_attendue and (
+            self.pose is None or self.vitesse is None or cadence < CADENCE_POSE_MIN_HZ)
+        if self.flux_demandes and not pose_manquante:
             return
         prete_cmd = self.srv_commande.service_is_ready()
         prete_flux = self.srv_flux.service_is_ready()
@@ -300,7 +364,11 @@ class NoeudMission(Node):
         futur = client.call_async(requete)
 
         def fin(f):
-            r = f.result()
+            try:
+                r = f.result()
+            except Exception as e:  # noqa: BLE001 — un appel en échec ne doit pas arrêter /mission
+                self.get_logger().error(f"{texte} : appel en échec ({type(e).__name__} : {e})")
+                return
             ok = r is not None and (getattr(r, "success", None) or getattr(r, "mode_sent", None))
             if ok:
                 self.get_logger().info(f"{texte} : accepté")
@@ -318,10 +386,14 @@ class NoeudMission(Node):
             msg.position.longitude = float(self.origine_lon)
             msg.position.altitude = 0.0
             self.pub_origine.publish(msg)
+            if self.t_origine is None:
+                self.t_origine = self.maintenant()
         elif isinstance(c, m.ChangerMode):
             self._appeler(self.srv_mode, SetMode.Request(custom_mode=c.mode), f"mode {c.mode}")
         elif isinstance(c, m.Armer):
             self._appeler(self.srv_armement, CommandBool.Request(value=True), "armement")
+        elif isinstance(c, m.Desarmer):
+            self._appeler(self.srv_armement, CommandBool.Request(value=False), "désarmement")
         elif isinstance(c, m.Decoller):
             self._appeler(self.srv_decollage, CommandTOL.Request(altitude=float(c.hauteur)),
                           "décollage")

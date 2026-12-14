@@ -34,6 +34,13 @@ décollage : aller jusqu'à `distance_recherche_max`, puis retour au point de d�
 ATTERRISSAGE sert aussi de repli (ArUco non trouvé, batterie, durée) : LAND sur place.
 États finaux d'erreur : REPRISE_MANUELLE (le pilote a changé de mode), PERTE_LIAISON, ECHEC.
 Dans ces états, la machine n'envoie plus aucune commande.
+
+Demande d'atterrissage de l'opérateur (`forcer_atterrissage`, service /mission/atterrir) :
+- en vol : LAND sur place ;
+- avant l'armement (ATTENTE à SAISIE) : ANNULEE, état final, rien n'a été armé ;
+- en ARMEMENT : ANNULATION. Un Armer déjà parti peut encore prendre effet, et l'armement n'est
+  vu qu'au HEARTBEAT suivant (1 Hz). ANNULATION désarme si le drone est vu armé, et ne passe en
+  ANNULEE qu'après l'avoir vu désarmé pendant `attente_annulation`.
 """
 
 import math
@@ -59,12 +66,14 @@ STATIONNAIRE = "STATIONNAIRE"
 PRECISION_LANDING = "PRECISION_LANDING"
 DESCENTE = "DESCENTE"
 ATTERRISSAGE = "ATTERRISSAGE"
+ANNULATION = "ANNULATION"
 TERMINEE = "TERMINEE"
+ANNULEE = "ANNULEE"
 REPRISE_MANUELLE = "REPRISE_MANUELLE"
 PERTE_LIAISON = "PERTE_LIAISON"
 ECHEC = "ECHEC"
 
-FINAUX = {TERMINEE, REPRISE_MANUELLE, PERTE_LIAISON, ECHEC}
+FINAUX = {TERMINEE, ANNULEE, REPRISE_MANUELLE, PERTE_LIAISON, ECHEC}
 EN_VOL = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, STATIONNAIRE,
           PRECISION_LANDING, DESCENTE, ATTERRISSAGE}
 EN_GUIDED = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, STATIONNAIRE,
@@ -126,6 +135,13 @@ class Armer:
 
 
 @dataclass(frozen=True)
+class Desarmer:
+    """MAV_CMD_COMPONENT_ARM_DISARM, param1 = 0, sans forçage. Sert à l'annulation au sol.
+    ArduPilot 4.7.2 refuse ce désarmement si le drone n'est pas posé (land_complete) et
+    l'accepte s'il est déjà désarmé (AP_Arming_Copter.cpp, GCS_Common.cpp)."""
+
+
+@dataclass(frozen=True)
 class Decoller:
     hauteur: float
 
@@ -179,6 +195,7 @@ class Mesure:
 class Observation:
     t: float                                  # temps du nœud, en secondes
     connecte: bool = False                    # /mavros/state reçu récemment et connected
+    t_etat_mavros: Optional[float] = None     # réception du dernier /mavros/state (temps du nœud)
     arme: bool = False
     mode: str = ""
     position: Optional[Vecteur] = None        # ENU local
@@ -225,7 +242,9 @@ class Reglages:
     # sécurité
     tension_atterrissage: float = 3.5  # V par élément, 0 pour désactiver
     duree_mission_max: float = 240.0   # s après l'armement
-    perte_liaison: float = 2.0         # s sans état MAVROS
+    # s depuis le dernier /mavros/state reçu. MAVROS ne le publie qu'au HEARTBEAT (1 Hz) : 2,5 s
+    # tolèrent un HEARTBEAT manqué, pas deux, et restent sous GUID_TIMEOUT (3 s).
+    perte_liaison: float = 2.5
     # répétition des demandes à la Pixhawk
     periode_demande: float = 2.0       # s
     delai_origine: float = 30.0        # s
@@ -233,6 +252,9 @@ class Reglages:
     delai_armement: float = 30.0       # s
     delai_decollage: float = 20.0      # s
     duree_saisie: float = 1.0          # s laissées au servo pour serrer avant l'armement
+    # s vu désarmé avant ANNULEE : un Armer en file dans MAVROS peut attendre son accusé 5 s,
+    # puis l'armement n'est vu qu'au HEARTBEAT suivant (1 s).
+    attente_annulation: float = 6.0
     # missions 3 et 4
     duree_stationnaire: float = 5.0    # s de stationnaire (3) ou de centrage tenu (4) avant le posé
     delai_centrage: float = 30.0       # s pour tenir ce centrage (4), sinon LAND sur place
@@ -264,6 +286,7 @@ class Machine:
         self.t_ralliement_memoire: Optional[float] = None
         self.t_stable_depuis = None
         self.t_derniere_liaison = None
+        self.t_desarme_depuis = None    # ANNULATION : drone vu désarmé sans interruption depuis
         self.raison = ""
         self.reussie = False
         self.largages = 0
@@ -280,6 +303,7 @@ class Machine:
         self.etat, self.t_etat, self.t_demande = etat, t, -1e9
         self.t_stable_depuis = None
         self.t_ralliement_memoire = None
+        self.t_desarme_depuis = None
         if etat in FINAUX:
             self.raison = raison
 
@@ -301,8 +325,8 @@ class Machine:
         me = o.mesures.get(ident)
         return me is not None and o.t - me.t_capture <= self.r.perte_cible
 
-    def ecart(self, o: Observation, ident):
-        """Écart horizontal ENU ArUco − drone, corrigé de l'attitude à la capture."""
+    def _ecart_capture(self, o: Observation, ident):
+        """Écart horizontal ENU ArUco − drone à l'instant de la capture, corrigé de l'attitude."""
         if not self.fraiche(o, ident):
             return None
         me = o.mesures[ident]
@@ -313,6 +337,20 @@ class Machine:
             return ecart_horizontal_enu(me.ecart_flu, attitude, self.r.position_camera)
         except ValueError:
             return None
+
+    def ecart(self, o: Observation, ident):
+        """Écart horizontal ENU ArUco − drone maintenant.
+
+        La mesure peut avoir jusqu'à `perte_cible` (0,5 s) : on retire le déplacement du drone
+        depuis la capture, si les deux positions EKF sont connues. Elles sont fraîches toutes
+        les deux : le nœud date `Mesure.position` à la capture et périme `o.position`."""
+        e = self._ecart_capture(o, ident)
+        if e is None:
+            return None
+        me = o.mesures[ident]
+        if me.position is not None and o.position is not None:
+            return (e[0] - (o.position.x - me.position.x), e[1] - (o.position.y - me.position.y))
+        return e
 
     def _vz_vers(self, o, hauteur_voulue, vmax=None):
         h = self.hauteur(o)
@@ -331,20 +369,25 @@ class Machine:
     def _memoriser(self, o):
         """Position ENU de chaque ArUco confirmé, pour y revenir s'il sort du champ.
 
-        Ne mémorise qu'une fois par nouvelle capture et exige soit un suivi actif, soit une
-        cible confirmée : une détection isolée ne doit pas détourner la recherche, ni une
-        position EKF figée faire reculer le point mémorisé pendant la fenêtre `perte_cible`."""
+        Ne mémorise qu'une fois par nouvelle capture et exige soit le suivi actif de l'ArUco de
+        l'étape, soit une cible confirmée : une détection isolée ne doit pas détourner la
+        recherche, ni une position EKF figée faire reculer le point mémorisé pendant la fenêtre
+        `perte_cible`. L'exemption de suivi ne vaut que pour l'ArUco de l'étape : en mission 2,
+        une détection isolée de l'ArUco 0 pendant l'approche de l'ArUco 1 n'est pas retenue."""
+        ident_etape = self.etape.ident if self.etape is not None else None
         for ident, me in o.mesures.items():
             if not self.fraiche(o, ident):
                 continue
             if me.t_capture == self.t_derniere_mesure_memo.get(ident):
                 continue
-            confirme = (self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
+            suivi = ident == ident_etape and self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
+            confirme = (suivi
                         or (ident in self.t_vue_depuis
                             and me.t_capture - self.t_vue_depuis[ident] >= self.r.duree_confirmation))
             if not confirme:
                 continue
-            e = self.ecart(o, ident)
+            # Écart à la capture, pas compensé : il s'ajoute à la position du drone à la capture.
+            e = self._ecart_capture(o, ident)
             if e is None:
                 continue
             if me.position is not None:
@@ -359,11 +402,46 @@ class Machine:
             self.t_derniere_mesure_memo[ident] = me.t_capture
 
     def forcer_atterrissage(self, t):
-        """Demande de l'opérateur (/mission/atterrir). Sans effet hors vol."""
+        """Demande de l'opérateur (/mission/atterrir). Rend (acceptée, texte, commandes).
+
+        - En vol : LAND sur place.
+        - Avant l'armement (ATTENTE à SAISIE) : ANNULEE. Aucun Armer n'est encore parti.
+        - En ARMEMENT : ANNULATION. Un Armer déjà parti peut encore prendre effet.
+        - Refusée si la mission est finie, ou si un posé ou une annulation est déjà en cours.
+        """
         cmds = []
-        if self.etat in EN_VOL and self.etat not in (ATTERRISSAGE, PRECISION_LANDING):
+        if self.etat in FINAUX:
+            return False, f"mission finie ({self.etat}), rien à faire", cmds
+        if self.etat in (ATTERRISSAGE, PRECISION_LANDING):
+            return False, f"posé déjà en cours ({self.etat})", cmds
+        if self.etat == ANNULATION:
+            return False, "annulation déjà en cours", cmds
+        if self.etat in EN_VOL:
             self._repli(t, cmds, "demande de l'opérateur")
-        return cmds
+            return True, "atterrissage sur place demandé", cmds
+        if self.etat == ARMEMENT:
+            self._passer(ANNULATION, t, cmds,
+                         "demande de l'opérateur, désarmement si l'armement a pris")
+            return True, "mission annulée, désarmement si l'armement a pris", cmds
+        self._passer(ANNULEE, t, cmds, "annulée par l'opérateur avant l'armement")
+        return True, "mission annulée avant l'armement", cmds
+
+    def _relever_depart(self, o, au_sol):
+        """Point de décollage, cap et sol, relevés à l'armement (`au_sol`), sinon dès que la
+        pose revient. Raison : une pose périmée à l'armement laisserait RECHERCHE sans ligne de
+        balayage, ou avec un cap faux.
+
+        Le sol est aligné sur le télémètre : la hauteur de secours (z − sol) vaut alors sa
+        lecture, garde au sol comprise. Hors du sol, on ne le relève qu'avec le télémètre :
+        sans lui, z ne dirait pas à quelle hauteur est le drone."""
+        if o.position is not None:
+            if self.depart is None:
+                self.depart = (o.position.x, o.position.y)
+            if self.sol is None and (au_sol or o.hauteur_telemetre is not None):
+                self.sol = o.position.z - (o.hauteur_telemetre or 0.0)
+        if self.cap is None and o.attitude is not None:
+            lacet = lacet_quaternion(o.attitude)
+            self.cap = (math.cos(lacet), math.sin(lacet))
 
     def _repli(self, t, cmds, cause):
         self.cause_repli = cause
@@ -381,7 +459,9 @@ class Machine:
             return cmds
 
         if o.connecte:
-            self.t_derniere_liaison = o.t
+            # Âge réel de la liaison : réception du dernier /mavros/state, donnée par le nœud.
+            # Sans elle (simulateur, banc SITL), l'instant de ce pas.
+            self.t_derniere_liaison = o.t_etat_mavros if o.t_etat_mavros is not None else o.t
 
         for ident in set(o.mesures) | set(self.t_vue_depuis):
             if self.fraiche(o, ident):
@@ -419,6 +499,8 @@ class Machine:
                     self._repli(o.t, cmds, f"batterie à {o.tension_element:.2f} V par élément")
                 elif o.t - self.t_armement > self.r.duree_mission_max:
                     self._repli(o.t, cmds, "durée maximale de mission")
+            if self.depart is None or self.cap is None or self.sol is None:
+                self._relever_depart(o, au_sol=False)
 
         getattr(self, "_etat_" + self.etat.lower())(o, cmds)
         return cmds
@@ -471,20 +553,21 @@ class Machine:
             return
         if o.arme:
             self.t_armement = o.t
-            if o.position is not None:
-                self.sol = o.position.z
-                self.depart = (o.position.x, o.position.y)
-            lacet = lacet_quaternion(o.attitude) if o.attitude else 0.0
-            self.cap = (math.cos(lacet), math.sin(lacet))
+            self._relever_depart(o, au_sol=True)
             self._passer(DECOLLAGE, o.t, cmds)
             # Décoller tout de suite : ArduPilot désarme après 10 s sans décollage.
             cmds.append(Decoller(self.r.hauteur_vol))
             self.t_demande = o.t
             return
         if o.t - self.t_etat > self.r.delai_armement:
-            self._passer(ECHEC, o.t, cmds, "armement refusé (voir les messages de pré-armement)")
+            armer_envoye = self.t_demande >= self.t_etat
+            self._passer(ECHEC, o.t, cmds,
+                         "armement refusé (voir les messages de pré-armement)" if armer_envoye
+                         else "pas de position EKF fraîche, armement non demandé")
             return
-        if self._relancer(o.t):
+        # Pas d'armement sans position fraîche : le point de décollage et la référence de hauteur
+        # sont relevés à l'armement.
+        if o.position is not None and self._relancer(o.t):
             cmds.append(Armer())
 
     def _etat_decollage(self, o, cmds):
@@ -494,6 +577,11 @@ class Machine:
             return
         if o.t - self.t_etat > self.r.delai_decollage:
             self._repli(o.t, cmds, "hauteur de vol non atteinte")
+            return
+        # cmd/takeoff perdu ou refusé : le répéter tant que le drone est au sol (sinon ArduPilot
+        # désarme au bout de 10 s), jamais pendant la montée.
+        if self._pose(o) and self._relancer(o.t):
+            cmds.append(Decoller(self.r.hauteur_vol))
 
     def _etape_suivante(self, o, cmds, premiere=False):
         if not premiere:
@@ -550,6 +638,12 @@ class Machine:
         else:
             self.t_ralliement_memoire = None
 
+        if self.depart is None or self.cap is None:
+            # Pose absente à l'armement et pas encore revenue : pas de ligne de balayage. On
+            # tient la position ; duree_recherche_max borne l'attente.
+            cmds.append(ConsigneVitesse(0.0, 0.0, vz))
+            return
+
         # Balayage de la ligne du cap de décollage : aller, puis retour au départ.
         cx, cy = self.cap
         dx, dy = o.position.x - self.depart[0], o.position.y - self.depart[1]
@@ -563,7 +657,9 @@ class Machine:
             return
         v = self.sens_balayage * self.r.vitesse_recherche
         corr = -self.r.gain_ligne * travers
-        vx, vy = v * cx - corr * cy, v * cy + corr * cx
+        # Saturée comme le ralliement : sans borne, à 1 m de la ligne, la consigne montait à
+        # 0,85 m/s. Loin de la ligne, le drone y revient donc avant d'avancer.
+        vx, vy = saturer(v * cx - corr * cy, v * cy + corr * cx, self.r.vitesse_recherche)
         cmds.append(ConsigneVitesse(vx, vy, vz))
 
     # ------------------------------------------------------------ centrage
@@ -718,3 +814,32 @@ class Machine:
     def _etat_atterrissage(self, o, cmds):
         if o.mode != "LAND" and self._relancer(o.t):
             cmds.append(ChangerMode("LAND"))
+
+    # ----------------------------------------------------------- annulation
+
+    def _etat_annulation(self, o, cmds):
+        """Annulation demandée en ARMEMENT : désarmer si l'armement a pris, puis s'arrêter.
+
+        Un Armer parti avant la demande peut prendre effet après, et l'armement n'est vu qu'au
+        HEARTBEAT suivant. On ne conclut donc ANNULEE qu'après avoir vu le drone désarmé, liaison
+        tenue, pendant `attente_annulation`. Vu armé en GUIDED : désarmement demandé, répété
+        toutes les `periode_demande`. Vu armé dans un autre mode : le pilote ou un failsafe a la
+        main, on ne lui envoie rien."""
+        if not o.connecte:
+            self.t_desarme_depuis = None          # état périmé : on ne conclut rien
+        elif not o.arme:
+            if self.t_desarme_depuis is None:
+                self.t_desarme_depuis = o.t
+            if o.t - self.t_desarme_depuis >= self.r.attente_annulation:
+                self._passer(ANNULEE, o.t, cmds, "annulée par l'opérateur avant le décollage")
+                return
+        else:
+            self.t_desarme_depuis = None
+            if o.mode != "GUIDED":
+                self._passer(REPRISE_MANUELLE, o.t, cmds, f"mode {o.mode} pendant l'annulation")
+                return
+            if self._relancer(o.t):
+                cmds.append(Desarmer())
+        if o.t - self.t_etat > self.r.delai_armement:
+            self._passer(ECHEC, o.t, cmds, "annulation : désarmement non confirmé, "
+                         "désarmer à la radio")
