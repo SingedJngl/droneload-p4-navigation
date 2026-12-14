@@ -75,7 +75,7 @@ class NoeudMission(Node):
         self.origine_lat = p("origine_latitude", 48.85).value
         self.origine_lon = p("origine_longitude", 2.29).value
         self.demarrage = bool(p("demarrage_auto", False).value)
-        self.topic_telemetre = p("topic_telemetre", "/mavros/distance_sensor/rangefinder_pub").value
+        self.topic_telemetre = p("topic_telemetre", "/mavros/rangefinder_pub").value
         frequence = p("frequence_hz", 20.0).value
 
         self.machine = m.Machine(self.reglages, self.plan)
