@@ -43,7 +43,7 @@ MAV_FRAME_BODY_FRD = 12           # valeur MAVLink ; les constantes de LandingTa
 LANDING_TARGET_TYPE_VISION_FIDUCIAL = 2
 MAV_CMD_DO_GRIPPER = 211
 MAV_CMD_SET_MESSAGE_INTERVAL = 511
-FLUX_MESSAGES = ((30, 30.0), (32, 20.0), (132, 20.0), (49, 1.0))
+FLUX_MESSAGES = ((30, 30.0), (32, 20.0), (132, 20.0), (1, 2.0), (49, 1.0))
 CADENCE_POSE_MIN_HZ = 10.0
 PERIODE_DEMANDE_FLUX = 5.0
 
@@ -288,7 +288,7 @@ class NoeudMission(Node):
                 self.srv_commande.call_async(CommandLong.Request(
                     command=MAV_CMD_SET_MESSAGE_INTERVAL,
                     param1=float(msg_id), param2=1e6 / hz))
-        if prete_flux:
+        elif prete_flux:
             self.srv_flux.call_async(StreamRate.Request(
                 stream_id=0, message_rate=20, on_off=True))
         self.flux_demandes = True

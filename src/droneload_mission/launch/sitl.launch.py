@@ -19,26 +19,53 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.conditions import LaunchConfigurationEquals
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+from droneload_mission.parametres import charger_parametres
 
 
 CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 1.2, -0.3, 0.0, 1.8, 0.4], "3": [0.0, 1.5, 0.0],
           "4": [0.0, 0.0, 0.0]}
 
 
-def vision_simulee(contexte, reglages):
-    if LaunchConfiguration("vision").perform(contexte) != "simulee":
-        return []
-    texte = LaunchConfiguration("cibles").perform(contexte)
-    cibles = ([float(v) for v in texte.strip("[] ").split(",")] if texte
-              else CIBLES[LaunchConfiguration("mission").perform(contexte)])
-    return [Node(
-        package="droneload_mission", executable="vision_simulee", name="vision", output="screen",
-        parameters=[reglages, {"bruit_m": float(LaunchConfiguration("bruit_m").perform(contexte)),
-                               "cibles": cibles}],
-    )]
+def _noeuds_mission(contexte, reglages):
+    mode_vision = LaunchConfiguration("vision").perform(contexte)
+    mission = LaunchConfiguration("mission").perform(contexte)
+    noeuds = []
+    if mode_vision == "simulee":
+        texte = LaunchConfiguration("cibles").perform(contexte)
+        cibles = [float(v) for v in texte.strip("[] ").split(",")] if texte else CIBLES[mission]
+        noeuds.append(Node(
+            package="droneload_mission", executable="vision_simulee", name="vision", output="screen",
+            parameters=[charger_parametres(reglages, "vision", {
+                "bruit_m": float(LaunchConfiguration("bruit_m").perform(contexte)),
+                "cibles": cibles,
+            })],
+        ))
+    elif mode_vision == "gazebo":
+        # Caméra Gazebo : sténopé parfait, haut de l'image vers l'avant, 1536 × 864, 102°.
+        # Sa pose vient de sitl/gazebo/terrain.yaml (drone.camera.position), pas du drone réel.
+        noeuds.append(Node(
+            package="droneload_mission", executable="vision", name="vision", output="screen",
+            parameters=[charger_parametres(reglages, "vision", {
+                "source": "ros",
+                "topic_image": "/camera/image",
+                "source_hauteur": "aruco",
+                "rotation_image_deg": 0.0,
+                "position_camera": [0.10, 0.0, -0.07],
+            })],
+        ))
+    demarrage = LaunchConfiguration("demarrage_auto").perform(contexte).lower() in ("true", "1", "oui")
+    noeuds.append(Node(
+        package="droneload_mission", executable="mission", name="mission", output="screen",
+        parameters=[charger_parametres(reglages, "mission", {
+            "mission": int(mission),
+            "methode_pose": LaunchConfiguration("methode_pose").perform(contexte),
+            "demarrage_auto": demarrage,
+        })],
+    ))
+    return noeuds
 
 
 def generate_launch_description():
@@ -65,21 +92,5 @@ def generate_launch_description():
                  "tgt_system": 1, "tgt_component": 1, "fcu_protocol": "v2.0"},
             ],
         ),
-        OpaqueFunction(function=vision_simulee, args=[reglages]),
-        Node(
-            package="droneload_mission", executable="vision", name="vision", output="screen",
-            condition=LaunchConfigurationEquals("vision", "gazebo"),
-            # Caméra Gazebo : sténopé parfait, haut de l'image vers l'avant, 1536 × 864, 102°.
-            # Sa pose vient de sitl/gazebo/terrain.yaml (drone.camera.position), pas du drone réel :
-            # mission.yaml porte la pose de la caméra réelle (position et rotation), qui fausserait la mesure ici.
-            parameters=[reglages, {"source": "ros", "topic_image": "/camera/image",
-                                   "source_hauteur": "aruco", "rotation_image_deg": 0.0,
-                                   "position_camera": [0.10, 0.0, -0.07]}],
-        ),
-        Node(
-            package="droneload_mission", executable="mission", name="mission", output="screen",
-            parameters=[reglages, {"mission": LaunchConfiguration("mission"),
-                                   "methode_pose": LaunchConfiguration("methode_pose"),
-                                   "demarrage_auto": LaunchConfiguration("demarrage_auto")}],
-        ),
+        OpaqueFunction(function=_noeuds_mission, args=[reglages]),
     ])
