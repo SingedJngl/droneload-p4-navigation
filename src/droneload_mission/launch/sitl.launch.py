@@ -27,12 +27,15 @@ from droneload_mission.parametres import charger_parametres
 
 CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 1.2, -0.3, 0.0, 1.8, 0.4], "3": [0.0, 1.5, 0.0],
           "4": [0.0, 0.0, 0.0]}
+# Pose de la caméra Gazebo : sitl/gazebo/terrain.yaml (drone.camera.position), pas le drone réel.
+POSITION_CAMERA_GAZEBO = [0.10, 0.0, -0.07]
 
 
 def _noeuds_mission(contexte, reglages):
     mode_vision = LaunchConfiguration("vision").perform(contexte)
     mission = LaunchConfiguration("mission").perform(contexte)
     noeuds = []
+    surcharges_mission = {}
     if mode_vision == "simulee":
         texte = LaunchConfiguration("cibles").perform(contexte)
         cibles = [float(v) for v in texte.strip("[] ").split(",")] if texte else CIBLES[mission]
@@ -45,7 +48,9 @@ def _noeuds_mission(contexte, reglages):
         ))
     elif mode_vision == "gazebo":
         # Caméra Gazebo : sténopé parfait, haut de l'image vers l'avant, 1536 × 864, 102°.
-        # Sa pose vient de sitl/gazebo/terrain.yaml (drone.camera.position), pas du drone réel.
+        # Même position de caméra pour /vision et /mission : le contrat
+        # (docs/interface-vision-mission.md) veut une seule valeur, lue par les deux nœuds, et
+        # /mission s'en sert pour corriger l'écart de l'attitude.
         noeuds.append(Node(
             package="droneload_mission", executable="vision", name="vision", output="screen",
             parameters=[charger_parametres(reglages, "vision", {
@@ -53,17 +58,19 @@ def _noeuds_mission(contexte, reglages):
                 "topic_image": "/camera/image",
                 "source_hauteur": "aruco",
                 "rotation_image_deg": 0.0,
-                "position_camera": [0.10, 0.0, -0.07],
+                "position_camera": POSITION_CAMERA_GAZEBO,
             })],
         ))
+        surcharges_mission["position_camera"] = POSITION_CAMERA_GAZEBO
     demarrage = LaunchConfiguration("demarrage_auto").perform(contexte).lower() in ("true", "1", "oui")
+    surcharges_mission.update({
+        "mission": int(mission),
+        "methode_pose": LaunchConfiguration("methode_pose").perform(contexte),
+        "demarrage_auto": demarrage,
+    })
     noeuds.append(Node(
         package="droneload_mission", executable="mission", name="mission", output="screen",
-        parameters=[charger_parametres(reglages, "mission", {
-            "mission": int(mission),
-            "methode_pose": LaunchConfiguration("methode_pose").perform(contexte),
-            "demarrage_auto": demarrage,
-        })],
+        parameters=[charger_parametres(reglages, "mission", surcharges_mission)],
     ))
     return noeuds
 

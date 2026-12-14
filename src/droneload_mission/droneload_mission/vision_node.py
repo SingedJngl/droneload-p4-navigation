@@ -95,15 +95,19 @@ class NoeudVision(Node):
                 "Pas de fichier de calibration : sténopé déduit du champ, sans distorsion. "
                 "Acceptable en simulation, pas sur le grand angle réel.")
             intr = Intrinseques.depuis_champ(self.largeur, self.hauteur_px, champ)
+        ids_acceptes = [int(i) for i in p("ids_acceptes", [0, 1]).value]
         self.detecteur = DetecteurAruco(
             intr,
             p("dictionnaire", "DICT_4X4_50").value,
-            p("ids_acceptes", [0, 1]).value,
+            ids_acceptes,
             p("taille_marqueur", 0.20).value,
         )
 
         self.pub_cible = self.create_publisher(PointStamped, "/vision/cible", 10)
-        self.pubs_id = {}
+        # /vision/cible_<id> (contrat v3) : un publieur par ArUco accepté, créé ici. Raison :
+        # traiter() tourne dans le fil de capture, et create_publisher ne doit pas y être appelé.
+        self.pubs_id = {i: self.create_publisher(PointStamped, f"/vision/cible_{i}", 10)
+                        for i in ids_acceptes}
         self.pub_image = self.create_publisher(CompressedImage, "/vision/image_annotee/compressed", 1)
         self.pub_texte = self.create_publisher(String, "/vision/etat", 10)
 
@@ -273,8 +277,9 @@ class NoeudVision(Node):
             v = ecart_flu(d.centre_norm[0], d.centre_norm[1], h,
                           self.position_camera, self.rotation_image)
             ecarts[d.identifiant] = (d, v)
-            msg = self._point(v, stamp)
-            self._publieur(d.identifiant).publish(msg)
+            pub = self.pubs_id.get(d.identifiant)    # le détecteur ne rend que les ids acceptés
+            if pub is not None:
+                pub.publish(self._point(v, stamp))
             textes.append(f"ArUco {d.identifiant} : avant {v.x * 100:+.0f} cm, "
                           f"gauche {v.y * 100:+.0f} cm, h {h:.2f} m ({origine})")
         if ecarts:
@@ -288,12 +293,6 @@ class NoeudVision(Node):
         self.compteur += 1
         self._publier_image(image, detections, texte, stamp)
         self._statistiques()
-
-    def _publieur(self, ident):
-        """/vision/cible_<id> (contrat v3), créé au premier passage de l'ArUco."""
-        if ident not in self.pubs_id:
-            self.pubs_id[ident] = self.create_publisher(PointStamped, f"/vision/cible_{ident}", 10)
-        return self.pubs_id[ident]
 
     @staticmethod
     def _point(v, stamp):

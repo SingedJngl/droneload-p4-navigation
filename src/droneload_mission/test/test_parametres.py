@@ -29,3 +29,11 @@ def test_charger_parametres_mission_applique_surcharges():
     assert p["vitesse_xy_max"] == 0.20
     assert p["mission"] == 4
     assert p["methode_pose"] == "B"
+
+
+def test_mission_yaml_seuil_batterie_laisse_a_ardupilot():
+    """Décision du 14/12 : 0 désactive le seuil de /mission, le failsafe d'ArduPilot fait le posé."""
+    p = charger_parametres(MISSION_YAML, "mission")
+    assert p["tension_atterrissage"] == 0.0
+    assert p["duree_mission_max"] == 240.0            # les autres seuils ne bougent pas
+    assert p["duree_recherche_max"] == 40.0
