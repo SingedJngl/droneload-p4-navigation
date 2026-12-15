@@ -13,7 +13,7 @@ Ce banc ne remplace pas l'essai avec ROS 2 et MAVROS : il valide la logique de l
 les conventions MAVLink (LANDING_TARGET, consignes GUIDED, pince) sur le vrai code d'ArduPilot.
 
     python3 sitl/banc_sitl.py src/droneload_mission --mission 1 --aruco 0 1.5 0.0
-    python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --aruco 1 1.2 -0.3 --aruco 0 1.8 0.4
+    python3 sitl/banc_sitl.py src/droneload_mission --mission 2 --aruco 1 0.30 0.0 --aruco 0 0.0 0.0
     python3 sitl/banc_sitl.py src/droneload_mission --mission 3
     python3 sitl/banc_sitl.py src/droneload_mission --mission 4 --aruco 0 0 0
 
@@ -191,7 +191,7 @@ def main():
     a.cam = Vecteur(0.10, 0.0, -0.07)
     random.seed(a.graine)
     if not a.aruco:
-        a.aruco = {1: [[0, 1.5, 0.0]], 2: [[1, 1.2, -0.3], [0, 1.8, 0.4]],
+        a.aruco = {1: [[0, 1.5, 0.0]], 2: [[1, 0.30, 0.0], [0, 0.0, 0.0]],
                    3: [[0, 1.5, 0.0]], 4: [[0, 0.0, 0.0]]}[a.mission]
     b = Banc(a)
     machine = m.Machine(m.Reglages(position_camera=a.cam), m.plan_mission(a.mission, a.methode))

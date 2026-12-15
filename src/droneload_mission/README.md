@@ -5,7 +5,7 @@ Quatre missions de démonstration, sans pilote, ArUco du dictionnaire `DICT_4X4_
 | Mission | Déroulé |
 |---|---|
 | 1 | Décollage à 1,5 m, recherche de l'ArUco 0, approche, precision landing dessus |
-| 2 | Décollage à 1,5 m, recherche de l'ArUco 1, descente à 1,0 m, largage, remontée à 1,5 m, puis recherche de l'ArUco 0 et precision landing dessus |
+| 2 | Drone posé sur l'ArUco 0, ArUco 1 collé à côté. Décollage à 1,5 m, largage sur l'ArUco 1 à 1,0 m, remontée à 1,5 m, puis precision landing sur l'ArUco 0. Sans recherche |
 | 3 | Décollage à 1,5 m, stationnaire de 5 s au-dessus du point de décollage, LAND sur place. Sans vision ni ArUco |
 | 4 | Drone posé sur l'ArUco 0. Décollage à 1,5 m, centrage sur l'ArUco 0 tenu 5 s, puis posé dessus. Sans recherche |
 
@@ -132,7 +132,7 @@ ArduPilot à part, comme dans `sitl/README.md` (SITL sans Gazebo, `config/sitl_s
 
 ```bash
 ros2 launch droneload_mission sitl.launch.py mission:=1
-ros2 launch droneload_mission sitl.launch.py mission:=2 cibles:="[1, 1.2, -0.3, 0, 1.8, 0.4]"
+ros2 launch droneload_mission sitl.launch.py mission:=2 cibles:="[1, 0.30, 0.0, 0, 0.0, 0.0]"
 ros2 launch droneload_mission sitl.launch.py mission:=3
 ros2 launch droneload_mission sitl.launch.py mission:=4      # ArUco 0 simulé sous le drone
 ros2 service call /mission/demarrer std_srvs/srv/Trigger

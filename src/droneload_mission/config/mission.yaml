@@ -34,7 +34,7 @@
 
 /mission:
   ros__parameters:
-    # 1 : posé sur l'ArUco 0. 2 : largage sur l'ArUco 1, posé sur l'ArUco 0.
+    # 1 : posé sur l'ArUco 0. 2 : décollage sur l'ArUco 0, largage sur l'ArUco 1 collé à côté, posé sur l'ArUco 0, sans recherche.
     # 3 : décollage et posé sur place, sans vision. 4 : décollage sur l'ArUco 0 et posé dessus, sans recherche.
     mission: 1
     methode_pose: A                   # A precision landing (ArduPilot) | B descente en GUIDED
