@@ -17,8 +17,11 @@ Démarrage : `ros2 service call /mission/demarrer std_srvs/srv/Trigger` (ou para
 `demarrage_auto`). Refusé tant que MAVROS n'est pas connecté à la Pixhawk. Atterrissage sur
 place demandé par l'opérateur : `/mission/atterrir`. Avant le décollage, il annule la mission
 (désarmement si l'armement a pris) ; il répond `success: false` si la mission est finie ou si
-un posé ou une annulation est déjà en cours. Le pilote de sécurité reprend la main à tout
-instant en changeant de mode sur la radio : la mission le détecte et n'envoie plus rien.
+un posé ou une annulation est déjà en cours. Réinitialisation entre deux tentatives :
+`/mission/reinitialiser` remet la mission en `ATTENTE` (refusé si la mission tourne, sans liaison
+MAVROS ou drone armé) et attend un nouvel appel à `/mission/demarrer`. Le pilote de sécurité
+reprend la main à tout instant en changeant de mode sur la radio : la mission le détecte et
+n'envoie plus rien.
 """
 
 import dataclasses
@@ -142,6 +145,7 @@ class NoeudMission(Node):
 
         self.create_service(Trigger, "/mission/demarrer", self._demarrer)
         self.create_service(Trigger, "/mission/atterrir", self._atterrir)
+        self.create_service(Trigger, "/mission/reinitialiser", self._reinitialiser)
         self.create_timer(1.0 / frequence, self._pas)
         etapes = ", ".join(type(e).__name__ + (f" ArUco {e.ident}" if e.ident is not None else "")
                            for e in self.plan)
@@ -256,6 +260,26 @@ class NoeudMission(Node):
         rep.success, rep.message = acceptee, texte
         return rep
 
+    def _reinitialiser(self, _req, rep):
+        # Remet la mission en ATTENTE entre deux vols pendant les 15 min d'épreuve, sans tuer
+        # MAVROS ni /vision. demarrage repasse à False : un nouvel appel à /mission/demarrer reste
+        # obligatoire pour redécoller.
+        try:
+            acceptee, texte, cmds = self.machine.reinitialiser(self._observation())
+            if acceptee:
+                self.demarrage = False
+                self.mesures.clear()
+                self.origine_recue = False
+                self.t_origine = None
+            for c in cmds:
+                self._executer(c)
+            self._publier_etat()
+        except Exception:  # noqa: BLE001 — une erreur ici ne doit pas arrêter /mission
+            self.get_logger().error("Erreur sur /mission/reinitialiser :\n" + traceback.format_exc())
+            acceptee, texte = False, "erreur interne, voir le journal de /mission"
+        rep.success, rep.message = acceptee, texte
+        return rep
+
     # --------------------------------------------------------------- pas
 
     def _connecte(self, t):
@@ -328,6 +352,7 @@ class NoeudMission(Node):
         e = self.etat_mavros
         if e is not None and not e.connected:
             self.flux_demandes = False
+            self.origine_recue = False
         if not o.connecte:
             return
         if o.t - self.t_flux < PERIODE_DEMANDE_FLUX:

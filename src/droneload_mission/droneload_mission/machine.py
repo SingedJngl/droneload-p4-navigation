@@ -41,6 +41,9 @@ Demande d'atterrissage de l'opérateur (`forcer_atterrissage`, service /mission/
 - en ARMEMENT : ANNULATION. Un Armer déjà parti peut encore prendre effet, et l'armement n'est
   vu qu'au HEARTBEAT suivant (1 Hz). ANNULATION désarme si le drone est vu armé, et ne passe en
   ANNULEE qu'après l'avoir vu désarmé pendant `attente_annulation`.
+
+Réinitialisation (`reinitialiser`, service /mission/reinitialiser) : remet la machine en ATTENTE
+depuis un état final, seulement si la liaison MAVROS est active et le drone désarmé.
 """
 
 import math
@@ -271,9 +274,12 @@ class Machine:
             if isinstance(e, Poser) and e.methode not in ("A", "B"):
                 raise ValueError("methode doit valoir A ou B")
         self.plan = list(plan)
+        self._initialiser_etat(0.0)
+
+    def _initialiser_etat(self, t=0.0):
         self.i_etape = 0
         self.etat = ATTENTE
-        self.t_etat = 0.0
+        self.t_etat = t
         self.t_demande = -1e9
         self.t_armement = None
         self.sol = None                 # z local au sol, relevé à l'armement
@@ -366,6 +372,18 @@ class Machine:
             return {"GUIDED", "LAND"}
         return None
 
+    def _confirme(self, o: Observation, ident) -> bool:
+        """Vrai si `ident` est frais et vu sur au moins `duree_confirmation` entre captures.
+
+        Comparer `me.t_capture - debut` (et non `o.t - debut`) exige plusieurs images espacées
+        d'au moins `duree_confirmation` : une détection isolée qui vieillit dans `o.mesures`
+        jusqu'à `perte_cible` ne suffit jamais à confirmer la cible."""
+        if not self.fraiche(o, ident):
+            return False
+        debut = self.t_vue_depuis.get(ident)
+        return (debut is not None
+                and o.mesures[ident].t_capture - debut >= self.r.duree_confirmation - 1e-9)
+
     def _memoriser(self, o):
         """Position ENU de chaque ArUco confirmé, pour y revenir s'il sort du champ.
 
@@ -381,10 +399,7 @@ class Machine:
             if me.t_capture == self.t_derniere_mesure_memo.get(ident):
                 continue
             suivi = ident == ident_etape and self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
-            confirme = (suivi
-                        or (ident in self.t_vue_depuis
-                            and me.t_capture - self.t_vue_depuis[ident] >= self.r.duree_confirmation))
-            if not confirme:
+            if not (suivi or self._confirme(o, ident)):
                 continue
             # Écart à la capture, pas compensé : il s'ajoute à la position du drone à la capture.
             e = self._ecart_capture(o, ident)
@@ -425,6 +440,28 @@ class Machine:
             return True, "mission annulée, désarmement si l'armement a pris", cmds
         self._passer(ANNULEE, t, cmds, "annulée par l'opérateur avant l'armement")
         return True, "mission annulée avant l'armement", cmds
+
+    def reinitialiser(self, o: Observation):
+        """Remet la machine en ATTENTE (/mission/reinitialiser). Rend (acceptée, texte, commandes).
+
+        Exige un état final (`FINAUX`), une liaison MAVROS fraîche (`o.connecte`) et un drone
+        désarmé (`not o.arme`). Raison : en `REPRISE_MANUELLE` ou `PERTE_LIAISON`, le drone peut
+        encore voler sous contrôle du pilote ; sans liaison, l'état d'armement est inconnu."""
+        cmds = []
+        if self.etat == ATTENTE:
+            return False, "mission déjà en ATTENTE", cmds
+        if self.etat not in FINAUX:
+            return False, f"mission en cours ({self.etat}), réinitialisation refusée", cmds
+        if not o.connecte:
+            return False, "MAVROS non connecté à la Pixhawk, réinitialisation refusée", cmds
+        if o.arme:
+            return False, "drone encore armé, désarmer avant de réinitialiser", cmds
+        ancien = self.etat
+        self._initialiser_etat(o.t)
+        self.t_derniere_liaison = o.t_etat_mavros if o.t_etat_mavros is not None else o.t
+        cmds.append(SuivreCible(None))
+        cmds.append(Journal(f"{ancien} → {ATTENTE} : mission réinitialisée"))
+        return True, "mission réinitialisée, en attente de /mission/demarrer", cmds
 
     def _relever_depart(self, o, au_sol):
         """Point de décollage, cap et sol, relevés à l'armement (`au_sol`), sinon dès que la
@@ -608,8 +645,7 @@ class Machine:
     def _etat_recherche(self, o, cmds):
         ident = self.etape.ident
         vz = self._vz_vers(o, self.r.hauteur_vol)
-        debut = self.t_vue_depuis.get(ident)
-        if debut is not None and o.t - debut >= self.r.duree_confirmation:
+        if self._confirme(o, ident):
             cmds.append(ConsigneVitesse(0.0, 0.0, vz))
             self._passer(APPROCHE, o.t, cmds, f"ArUco {ident} confirmé")
             return

@@ -61,8 +61,9 @@ fenetre:                  # élément E
   ouverture: 1.00         # [R] 100 x 100 cm
   hauteur_centre: 1.50    # [H] le règlement dit « hauteur aléatoire »
   section_cadre: 0.05     # [H]
+  cote_verso: gauche      # [H] gauche | droite (vu de C vers A) ; jamais au centre [R]
   # Recto : face visible du poste de pilotage, sens A vers C. [R]
-  # Verso : sens C vers A. [R]
+  # Verso : sens C vers A, ArUco 8 et 9 alignés verticalement sur un bord. [R]
 
 obstacles:                # élément F, colonne à base triangulaire (annexe 6)
   cote: 0.50              # [H] estimé sur la photo de l'annexe 6

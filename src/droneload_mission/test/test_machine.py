@@ -315,6 +315,37 @@ def test_detection_isolee_ne_detourne_pas_la_recherche():
     assert vit.vx > 0.2
 
 
+@pytest.mark.parametrize("duree_confirmation", [0.5, 0.3])
+def test_detection_isolee_ne_confirme_pas_en_vieillissant(duree_confirmation):
+    """Une unique image restée dans o.mesures jusqu'à perte_cible ne doit pas déclencher APPROCHE."""
+    r = m.Reglages(position_camera=CAMERA, duree_confirmation=duree_confirmation, perte_cible=0.5)
+    machine, att = _machine_en_recherche(r)
+    fausse = m.Mesure(Vecteur(0.4, -0.2, -1.5), t_capture=1.2, attitude=att,
+                      position=Vecteur(0.2, 0.0, 1.5))
+    # /vision ne publie rien quand elle ne voit plus rien : NoeudMission conserve la dernière
+    # mesure reçue. On balaie tous les pas jusqu'au-delà de perte_cible (dont t = 1,70 s pile).
+    for k in range(16):
+        t = round(1.2 + k * 0.05, 4)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=Vecteur(0.2 + 0.01 * k, 0.0, 1.5), attitude=att, hauteur_telemetre=1.5,
+            mesures={0: fausse}))
+        assert machine.etat == m.RECHERCHE, f"fausse confirmation à t={t}"
+        assert 0 not in machine.memoire
+
+    # De vraies captures successives espacées d'au moins duree_confirmation confirment la cible.
+    pos = Vecteur(0.6, 0.0, 1.5)
+    n_pas = int(round(duree_confirmation / 0.05)) + 1
+    for k in range(n_pas):
+        t = round(2.5 + k * 0.05, 4)
+        vraie = m.Mesure(Vecteur(0.3, 0.0, -1.5), t_capture=t, attitude=att, position=pos)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=pos, attitude=att, hauteur_telemetre=1.5, mesures={0: vraie}))
+    assert machine.etat == m.APPROCHE
+
+
+
 def test_memoire_ne_derive_pas_sur_pose_figee():
     """Répéter une même capture avec o.position figée ne doit pas faire reculer memoire[0]."""
     r = reglages()
@@ -738,3 +769,48 @@ def test_tension_atterrissage_nulle_laisse_la_batterie_a_ardupilot():
     r = m.Reglages(position_camera=CAMERA, tension_atterrissage=0.0)
     sim = Simulateur(r, m.plan_mission(1), Scenario(batterie_faible_a=6.0), 0).executer()
     assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+
+
+# ------------------------------------ service /mission/reinitialiser
+
+@pytest.mark.parametrize("etat", [
+    m.ATTENTE, m.ORIGINE, m.GUIDED, m.SAISIE, m.ARMEMENT, m.DECOLLAGE,
+    m.RECHERCHE, m.APPROCHE, m.ATTERRISSAGE, m.PRECISION_LANDING, m.ANNULATION,
+])
+def test_reinitialiser_refuse_hors_etats_finaux(etat):
+    machine = m.Machine(reglages(), m.plan_mission(1))
+    machine.etat = etat
+    ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=True, arme=False))
+    assert not ok and machine.etat == etat and cmds == []
+
+
+@pytest.mark.parametrize("final", sorted(m.FINAUX))
+def test_reinitialiser_refuse_si_arme_ou_deconnecte(final):
+    for connecte, arme in ((False, False), (True, True), (False, True)):
+        machine = m.Machine(reglages(), m.plan_mission(1))
+        machine.etat = final
+        ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=connecte, arme=arme))
+        assert not ok and machine.etat == final and cmds == []
+
+
+def test_reinitialiser_enchaine_deux_missions_2_completes():
+    """Après une mission 2 réussie, réinitialiser remet tout à zéro et permet un second vol."""
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (1.3, -0.3), 0: (1.9, 0.4)}), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie and not sim.arme
+    assert sim.machine.largages == 1 and sim.machine.memoire
+
+    ok, _, cmds = sim.machine.reinitialiser(sim.observation())
+    for c in cmds:
+        sim.appliquer(c)
+    assert ok and sim.machine.etat == m.ATTENTE
+    assert sim.machine.i_etape == 0 and sim.machine.largages == 0
+    assert not sim.machine.reussie and sim.machine.raison == ""
+    assert sim.machine.memoire == {} and sim.id_suivi is None
+
+    # Second vol depuis la position d'atterrissage (sur l'ArUco 0) : retrouve 1 puis revient sur 0.
+    sim.executer(duree=sim.t + 300.0)
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    assert sim.machine.largages == 1 and len(sim.largages) == 2
+    assert sim.erreur(0) <= 0.20
+
