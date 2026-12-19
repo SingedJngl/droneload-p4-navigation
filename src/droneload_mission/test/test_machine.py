@@ -315,6 +315,37 @@ def test_detection_isolee_ne_detourne_pas_la_recherche():
     assert vit.vx > 0.2
 
 
+@pytest.mark.parametrize("duree_confirmation", [0.5, 0.3])
+def test_detection_isolee_ne_confirme_pas_en_vieillissant(duree_confirmation):
+    """Une unique image restée dans o.mesures jusqu'à perte_cible ne doit pas déclencher APPROCHE."""
+    r = m.Reglages(position_camera=CAMERA, duree_confirmation=duree_confirmation, perte_cible=0.5)
+    machine, att = _machine_en_recherche(r)
+    fausse = m.Mesure(Vecteur(0.4, -0.2, -1.5), t_capture=1.2, attitude=att,
+                      position=Vecteur(0.2, 0.0, 1.5))
+    # /vision ne publie rien quand elle ne voit plus rien : NoeudMission conserve la dernière
+    # mesure reçue. On balaie tous les pas jusqu'au-delà de perte_cible (dont t = 1,70 s pile).
+    for k in range(16):
+        t = round(1.2 + k * 0.05, 4)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=Vecteur(0.2 + 0.01 * k, 0.0, 1.5), attitude=att, hauteur_telemetre=1.5,
+            mesures={0: fausse}))
+        assert machine.etat == m.RECHERCHE, f"fausse confirmation à t={t}"
+        assert 0 not in machine.memoire
+
+    # De vraies captures successives espacées d'au moins duree_confirmation confirment la cible.
+    pos = Vecteur(0.6, 0.0, 1.5)
+    n_pas = int(round(duree_confirmation / 0.05)) + 1
+    for k in range(n_pas):
+        t = round(2.5 + k * 0.05, 4)
+        vraie = m.Mesure(Vecteur(0.3, 0.0, -1.5), t_capture=t, attitude=att, position=pos)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=pos, attitude=att, hauteur_telemetre=1.5, mesures={0: vraie}))
+    assert machine.etat == m.APPROCHE
+
+
+
 def test_memoire_ne_derive_pas_sur_pose_figee():
     """Répéter une même capture avec o.position figée ne doit pas faire reculer memoire[0]."""
     r = reglages()

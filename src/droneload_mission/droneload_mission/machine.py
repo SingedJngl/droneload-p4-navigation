@@ -366,6 +366,18 @@ class Machine:
             return {"GUIDED", "LAND"}
         return None
 
+    def _confirme(self, o: Observation, ident) -> bool:
+        """Vrai si `ident` est frais et vu sur au moins `duree_confirmation` entre captures.
+
+        Comparer `me.t_capture - debut` (et non `o.t - debut`) exige plusieurs images espacées
+        d'au moins `duree_confirmation` : une détection isolée qui vieillit dans `o.mesures`
+        jusqu'à `perte_cible` ne suffit jamais à confirmer la cible."""
+        if not self.fraiche(o, ident):
+            return False
+        debut = self.t_vue_depuis.get(ident)
+        return (debut is not None
+                and o.mesures[ident].t_capture - debut >= self.r.duree_confirmation - 1e-9)
+
     def _memoriser(self, o):
         """Position ENU de chaque ArUco confirmé, pour y revenir s'il sort du champ.
 
@@ -381,10 +393,7 @@ class Machine:
             if me.t_capture == self.t_derniere_mesure_memo.get(ident):
                 continue
             suivi = ident == ident_etape and self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
-            confirme = (suivi
-                        or (ident in self.t_vue_depuis
-                            and me.t_capture - self.t_vue_depuis[ident] >= self.r.duree_confirmation))
-            if not confirme:
+            if not (suivi or self._confirme(o, ident)):
                 continue
             # Écart à la capture, pas compensé : il s'ajoute à la position du drone à la capture.
             e = self._ecart_capture(o, ident)
@@ -608,8 +617,7 @@ class Machine:
     def _etat_recherche(self, o, cmds):
         ident = self.etape.ident
         vz = self._vz_vers(o, self.r.hauteur_vol)
-        debut = self.t_vue_depuis.get(ident)
-        if debut is not None and o.t - debut >= self.r.duree_confirmation:
+        if self._confirme(o, ident):
             cmds.append(ConsigneVitesse(0.0, 0.0, vz))
             self._passer(APPROCHE, o.t, cmds, f"ArUco {ident} confirmé")
             return
