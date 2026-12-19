@@ -9,7 +9,12 @@ Fusionner `/**`, `/{nom_noeud}` et `{nom_noeud}`, puis appliquer les surcharges 
 dictionnaire garantit que les arguments de la ligne de commande priment toujours.
 """
 
+import dataclasses
+
 import yaml
+
+from . import machine as m
+from .geometrie import Vecteur
 
 
 def charger_parametres(chemin_yaml, nom_noeud, surcharges=None):
@@ -24,3 +29,17 @@ def charger_parametres(chemin_yaml, nom_noeud, surcharges=None):
     if surcharges:
         parametres.update(surcharges)
     return parametres
+
+
+def reglages_depuis_dict(donnees):
+    """Construit `machine.Reglages` depuis un dictionnaire de paramètres (ex. `mission.yaml`)."""
+    valeurs = {}
+    for f in dataclasses.fields(m.Reglages):
+        if f.name not in donnees:
+            continue
+        if f.name == "position_camera":
+            valeurs[f.name] = Vecteur(*[float(v) for v in donnees[f.name]])
+        else:
+            valeurs[f.name] = float(donnees[f.name])
+    return m.Reglages(**valeurs)
+

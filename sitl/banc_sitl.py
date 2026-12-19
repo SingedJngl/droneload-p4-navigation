@@ -3,7 +3,9 @@ pymavlink, en imitant ce que fait le nœud /mission avec MAVROS.
 
 La vision est simulée à partir de la vérité du simulateur (message SIMSTATE) : position et
 attitude vraies, hauteur du télémètre simulé, bruit gaussien, latence, champ rectangulaire du
-Camera Module 3 Wide (102° × 67°, largeur de l'image sur l'axe gauche-droite). Les erreurs
+Camera Module 3 Wide (102° × 67°). La pose de la caméra, la rotation de l'image
+(`rotation_image_deg`, +90° sur le drone réel) et les gains de la machine à états sont lus dans
+`config/mission.yaml`, afin que le banc reproduise la configuration embarquée. Les erreurs
 affichées à la fin sont des écarts vrais, pas l'estimation de l'EKF.
 
 Le largage passe par MAV_CMD_DO_GRIPPER, comme sur le drone. Le banc lit l'accusé de réception
@@ -21,17 +23,10 @@ les conventions MAVLink (LANDING_TARGET, consignes GUIDED, pince) sur le vrai co
 """
 import argparse
 import math
+import pathlib
 import random
 import sys
 import time
-
-from pymavlink import mavutil
-
-sys.path.insert(0, sys.argv[1])
-del sys.argv[1]
-from droneload_mission import machine as m  # noqa: E402
-from droneload_mission.geometrie import (Vecteur, angles_landing_target, dans_le_champ,  # noqa: E402
-                                         flu_vers_frd, mesure_simulee)
 
 R_TERRE = 6378137.0
 
@@ -48,8 +43,23 @@ def frd_ned_vers_enu(roll, pitch, yaw):
     return quat_rpy(roll, -pitch, math.pi / 2 - yaw)
 
 
+def charger_configuration_banc(chemin_yaml, rotation_image_deg=None):
+    """Charge `Reglages` et la géométrie caméra de `chemin_yaml` (`mission.yaml`)."""
+    from droneload_mission.parametres import charger_parametres, reglages_depuis_dict
+    p_vision = charger_parametres(chemin_yaml, "vision")
+    p_mission = charger_parametres(chemin_yaml, "mission")
+    reglages = reglages_depuis_dict(p_mission)
+    demi_largeur = float(p_vision.get("champ_horizontal_deg", 102.0)) / 2.0
+    demi_hauteur = float(p_vision.get("champ_vertical_deg", 67.0)) / 2.0
+    rotation = (float(p_vision.get("rotation_image_deg", 0.0))
+                if rotation_image_deg is None else float(rotation_image_deg))
+    return reglages, demi_largeur, demi_hauteur, rotation
+
+
 class Banc:
     def __init__(self, a):
+        from pymavlink import mavutil
+        self._mavutil = mavutil
         self.a = a
         self.mav = mavutil.mavlink_connection(a.url, source_system=255, source_component=191)
         self.mav.wait_heartbeat(timeout=60)
@@ -73,6 +83,8 @@ class Banc:
                                            msg_id, 1e6 / hz, 0, 0, 0, 0, 0)
 
     def lire(self):
+        from droneload_mission.geometrie import Vecteur
+        mavutil = self._mavutil
         while True:
             msg = self.mav.recv_match(blocking=False)
             if msg is None:
@@ -110,6 +122,7 @@ class Banc:
                 self.textes.append((round(self.t, 1), msg.text))
 
     def obs(self):
+        from droneload_mission import machine as m
         mesures = {}
         for td, i, me in self.mesures:
             if td <= self.t:
@@ -124,6 +137,9 @@ class Banc:
 
     def vision(self, aruco):
         """Vision simulée sur la vérité : position vraie, attitude vraie, hauteur du télémètre."""
+        from droneload_mission import machine as m
+        from droneload_mission.geometrie import (Vecteur, angles_landing_target, dans_le_champ,
+                                                 flu_vers_frd, mesure_simulee)
         if self.vrai is None or self.att_vraie is None or self.h is None or self.h < 0.25:
             return
         drone = Vecteur(self.vrai[0], self.vrai[1], self.h)
@@ -131,7 +147,9 @@ class Banc:
             if random.random() < self.a.perte:
                 continue
             v = mesure_simulee(cible, drone, self.att_vraie, self.a.cam)
-            if v is None or not dans_le_champ(v - self.a.cam, 51, 33.5):
+            if v is None or not dans_le_champ(
+                    v - self.a.cam, self.a.demi_largeur, self.a.demi_hauteur,
+                    self.a.rotation_image):
                 continue
             v = Vecteur(v.x + random.gauss(0, self.a.bruit), v.y + random.gauss(0, self.a.bruit), v.z)
             self.mesures.append((self.t + self.a.latence, i, m.Mesure(v, self.t, self.att)))
@@ -144,6 +162,8 @@ class Banc:
         self.mesures = self.mesures[-60:]
 
     def envoyer(self, c):
+        from droneload_mission import machine as m
+        mavutil = self._mavutil
         mv = self.mav.mav
         if isinstance(c, m.Journal):
             print(f"  {self.t:6.1f}  {c.texte}", flush=True)
@@ -176,8 +196,13 @@ class Banc:
                 0, 0, 0, c.vy, c.vx, -c.vz, 0, 0, 0, 0, 0)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser()
+    p.add_argument("paquet", help="chemin vers src/droneload_mission")
+    p.add_argument("--reglages", type=pathlib.Path, default=None,
+                   help="fichier YAML de mission (défaut : <paquet>/config/mission.yaml)")
+    p.add_argument("--rotation-image", type=float, default=None,
+                   help="surcharge de rotation_image_deg (défaut : valeur de mission.yaml)")
     p.add_argument("--url", default="tcp:127.0.0.1:5760")
     p.add_argument("--mission", type=int, default=1)
     p.add_argument("--methode", default="A", help="méthode de posé, A ou B")
@@ -188,14 +213,24 @@ def main():
     p.add_argument("--pilote_a", type=float, default=None,
                    help="le pilote passe en LOITER N s après l'armement")
     p.add_argument("--graine", type=int, default=0)
-    a = p.parse_args()
-    a.cam = Vecteur(0.10, 0.0, -0.07)
+    a = p.parse_args(argv)
+
+    paquet_dir = pathlib.Path(a.paquet).resolve()
+    if str(paquet_dir) not in sys.path:
+        sys.path.insert(0, str(paquet_dir))
+    from droneload_mission import machine as m
+    from droneload_mission.geometrie import Vecteur
+
+    chemin_yaml = a.reglages if a.reglages is not None else paquet_dir / "config" / "mission.yaml"
+    reglages, a.demi_largeur, a.demi_hauteur, a.rotation_image = charger_configuration_banc(
+        chemin_yaml, a.rotation_image)
+    a.cam = reglages.position_camera
     random.seed(a.graine)
     if not a.aruco:
         a.aruco = {1: [[0, 1.5, 0.0]], 2: [[1, 1.2, -0.3], [0, 1.8, 0.4]],
                    3: [[0, 1.5, 0.0]], 4: [[0, 0.0, 0.0]]}[a.mission]
     b = Banc(a)
-    machine = m.Machine(m.Reglages(position_camera=a.cam), m.plan_mission(a.mission, a.methode))
+    machine = m.Machine(reglages, m.plan_mission(a.mission, a.methode))
     aruco = None
     depart = None
     t_pas = 0
@@ -244,4 +279,6 @@ def main():
         print("   ST", t, x)
 
 
-main()
+if __name__ == "__main__":
+    main()
+

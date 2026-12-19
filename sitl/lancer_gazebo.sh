@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Génère le monde DroneLoad 2027 puis lance Gazebo.
 #
-# Usage : sitl/lancer_gazebo.sh [--sans-ihm] [--hauteur-fenetre <m>]
+# Usage : sitl/lancer_gazebo.sh [--sans-ihm] [--hauteur-fenetre <m>] [--cote-verso <gauche|droite>]
 #   --sans-ihm          serveur seul, rendu hors écran (caméra active, pas de fenêtre)
 #   --hauteur-fenetre   hauteur du centre de la fenêtre E, tirée au hasard le jour J
+#   --cote-verso        bord des ArUco verso 8 et 9 vu de C vers A (gauche ou droite)
 set -euo pipefail
 
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --sans-ihm) ihm=0 ;;
     --hauteur-fenetre) args_generateur+=(--hauteur-fenetre "$2"); shift ;;
+    --cote-verso) args_generateur+=(--cote-verso "$2"); shift ;;
     *) echo "Option inconnue : $1" >&2; exit 1 ;;
   esac
   shift
