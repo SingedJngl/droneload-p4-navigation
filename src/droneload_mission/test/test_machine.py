@@ -769,3 +769,48 @@ def test_tension_atterrissage_nulle_laisse_la_batterie_a_ardupilot():
     r = m.Reglages(position_camera=CAMERA, tension_atterrissage=0.0)
     sim = Simulateur(r, m.plan_mission(1), Scenario(batterie_faible_a=6.0), 0).executer()
     assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+
+
+# ------------------------------------ service /mission/reinitialiser
+
+@pytest.mark.parametrize("etat", [
+    m.ATTENTE, m.ORIGINE, m.GUIDED, m.SAISIE, m.ARMEMENT, m.DECOLLAGE,
+    m.RECHERCHE, m.APPROCHE, m.ATTERRISSAGE, m.PRECISION_LANDING, m.ANNULATION,
+])
+def test_reinitialiser_refuse_hors_etats_finaux(etat):
+    machine = m.Machine(reglages(), m.plan_mission(1))
+    machine.etat = etat
+    ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=True, arme=False))
+    assert not ok and machine.etat == etat and cmds == []
+
+
+@pytest.mark.parametrize("final", sorted(m.FINAUX))
+def test_reinitialiser_refuse_si_arme_ou_deconnecte(final):
+    for connecte, arme in ((False, False), (True, True), (False, True)):
+        machine = m.Machine(reglages(), m.plan_mission(1))
+        machine.etat = final
+        ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=connecte, arme=arme))
+        assert not ok and machine.etat == final and cmds == []
+
+
+def test_reinitialiser_enchaine_deux_missions_2_completes():
+    """Après une mission 2 réussie, réinitialiser remet tout à zéro et permet un second vol."""
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (1.3, -0.3), 0: (1.9, 0.4)}), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie and not sim.arme
+    assert sim.machine.largages == 1 and sim.machine.memoire
+
+    ok, _, cmds = sim.machine.reinitialiser(sim.observation())
+    for c in cmds:
+        sim.appliquer(c)
+    assert ok and sim.machine.etat == m.ATTENTE
+    assert sim.machine.i_etape == 0 and sim.machine.largages == 0
+    assert not sim.machine.reussie and sim.machine.raison == ""
+    assert sim.machine.memoire == {} and sim.id_suivi is None
+
+    # Second vol depuis la position d'atterrissage (sur l'ArUco 0) : retrouve 1 puis revient sur 0.
+    sim.executer(duree=sim.t + 300.0)
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    assert sim.machine.largages == 1 and len(sim.largages) == 2
+    assert sim.erreur(0) <= 0.20
+

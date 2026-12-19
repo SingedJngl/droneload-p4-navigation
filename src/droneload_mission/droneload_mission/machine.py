@@ -41,6 +41,9 @@ Demande d'atterrissage de l'opérateur (`forcer_atterrissage`, service /mission/
 - en ARMEMENT : ANNULATION. Un Armer déjà parti peut encore prendre effet, et l'armement n'est
   vu qu'au HEARTBEAT suivant (1 Hz). ANNULATION désarme si le drone est vu armé, et ne passe en
   ANNULEE qu'après l'avoir vu désarmé pendant `attente_annulation`.
+
+Réinitialisation (`reinitialiser`, service /mission/reinitialiser) : remet la machine en ATTENTE
+depuis un état final, seulement si la liaison MAVROS est active et le drone désarmé.
 """
 
 import math
@@ -271,9 +274,12 @@ class Machine:
             if isinstance(e, Poser) and e.methode not in ("A", "B"):
                 raise ValueError("methode doit valoir A ou B")
         self.plan = list(plan)
+        self._initialiser_etat(0.0)
+
+    def _initialiser_etat(self, t=0.0):
         self.i_etape = 0
         self.etat = ATTENTE
-        self.t_etat = 0.0
+        self.t_etat = t
         self.t_demande = -1e9
         self.t_armement = None
         self.sol = None                 # z local au sol, relevé à l'armement
@@ -434,6 +440,28 @@ class Machine:
             return True, "mission annulée, désarmement si l'armement a pris", cmds
         self._passer(ANNULEE, t, cmds, "annulée par l'opérateur avant l'armement")
         return True, "mission annulée avant l'armement", cmds
+
+    def reinitialiser(self, o: Observation):
+        """Remet la machine en ATTENTE (/mission/reinitialiser). Rend (acceptée, texte, commandes).
+
+        Exige un état final (`FINAUX`), une liaison MAVROS fraîche (`o.connecte`) et un drone
+        désarmé (`not o.arme`). Raison : en `REPRISE_MANUELLE` ou `PERTE_LIAISON`, le drone peut
+        encore voler sous contrôle du pilote ; sans liaison, l'état d'armement est inconnu."""
+        cmds = []
+        if self.etat == ATTENTE:
+            return False, "mission déjà en ATTENTE", cmds
+        if self.etat not in FINAUX:
+            return False, f"mission en cours ({self.etat}), réinitialisation refusée", cmds
+        if not o.connecte:
+            return False, "MAVROS non connecté à la Pixhawk, réinitialisation refusée", cmds
+        if o.arme:
+            return False, "drone encore armé, désarmer avant de réinitialiser", cmds
+        ancien = self.etat
+        self._initialiser_etat(o.t)
+        self.t_derniere_liaison = o.t_etat_mavros if o.t_etat_mavros is not None else o.t
+        cmds.append(SuivreCible(None))
+        cmds.append(Journal(f"{ancien} → {ATTENTE} : mission réinitialisée"))
+        return True, "mission réinitialisée, en attente de /mission/demarrer", cmds
 
     def _relever_depart(self, o, au_sol):
         """Point de décollage, cap et sol, relevés à l'armement (`au_sol`), sinon dès que la

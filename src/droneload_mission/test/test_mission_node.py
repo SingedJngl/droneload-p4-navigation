@@ -60,6 +60,7 @@ class _FauxNode:
         self._logger = _FauxLogger()
         self.publieurs = {}
         self.abonnements = []
+        self.services = {}
 
     def declare_parameter(self, nom, defaut, _desc=None):
         return SimpleNamespace(value=self.surcharges.get(nom, defaut))
@@ -75,7 +76,8 @@ class _FauxNode:
     def create_client(self, _srv, nom):
         return _FauxClient(nom)
 
-    def create_service(self, *_args, **_kwargs):
+    def create_service(self, _srv, nom, rappel, *_args, **_kwargs):
+        self.services[nom] = rappel
         return None
 
     def create_timer(self, *_args, **_kwargs):
@@ -521,3 +523,51 @@ def test_appel_en_echec_journalise(noeud_module):
         raise RuntimeError("service mort")
     noeud.srv_commande.rappels[-1](SimpleNamespace(result=mort))
     assert any("service mort" in e for e in noeud.get_logger().errors)
+
+
+# ----------------------------------------- service /mission/reinitialiser
+
+def test_reinitialiser_noeud_securites_et_attente_nouveau_demarrer(noeud_module):
+    noeud = _noeud(noeud_module, demarrage_auto=True)
+    assert "/mission/reinitialiser" in noeud.services
+    etats = noeud.publieurs["/mission/etat"].messages
+
+    # En ATTENTE initiale : refusé.
+    _a(noeud, 1.0)
+    noeud._sur_etat(_etat(noeud_module, arme=False, mode="LOITER"))
+    assert noeud._reinitialiser(None, SimpleNamespace()).success is False
+
+    # Fin de mission en REPRISE_MANUELLE alors que le pilote vole encore (armé) : refusé.
+    noeud.machine.etat = m.REPRISE_MANUELLE
+    noeud.id_suivi = 0
+    noeud.mesures[0] = m.Mesure(Vecteur(0.1, 0.0, -1.5), t_capture=1.0)
+    noeud._sur_etat(_etat(noeud_module, arme=True, mode="LOITER"))
+    rep = noeud._reinitialiser(None, SimpleNamespace())
+    assert rep.success is False and "armé" in rep.message
+    assert noeud.machine.etat == m.REPRISE_MANUELLE
+
+    # État MAVROS périmé (liaison perdue) : refusé même si le dernier état disait désarmé.
+    noeud._sur_etat(_etat(noeud_module, arme=False, mode="LOITER"))
+    _a(noeud, 1.0 + noeud.reglages.perte_liaison + 0.2)
+    rep = noeud._reinitialiser(None, SimpleNamespace())
+    assert rep.success is False and "connecté" in rep.message
+
+    # Liaison revenue et drone posé/désarmé : réinitialisation acceptée, retour en ATTENTE.
+    noeud._sur_etat(_etat(noeud_module, arme=False, mode="LOITER"))
+    rep = noeud._reinitialiser(None, SimpleNamespace())
+    assert rep.success and noeud.machine.etat == m.ATTENTE
+    assert not noeud.demarrage                         # même avec demarrage_auto=True au lancement
+    assert noeud.id_suivi is None and noeud.mesures == {}
+    assert etats[-1].data == "ATTENTE"
+
+    # Les pas suivants ne redémarrent pas seuls : /mission/demarrer est indispensable.
+    for dt in (0.05, 0.10, 0.15):
+        _a(noeud, 3.7 + dt)
+        noeud._pas()
+    assert noeud.machine.etat == m.ATTENTE
+
+    assert noeud._demarrer(None, SimpleNamespace()).success
+    _a(noeud, 3.9)
+    noeud._pas()
+    assert noeud.machine.etat == m.ORIGINE
+
