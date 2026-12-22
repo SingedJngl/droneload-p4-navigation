@@ -21,9 +21,9 @@ Raison : après les échecs en vol des missions complètes, on sépare les diffi
 
 **Mission 4.** Poser le drone **sur** l'ArUco 0, centré. Après le décollage, la mission passe directement en `APPROCHE` (pas de `RECHERCHE`). Elle centre le drone sur l'ArUco 0 à 1,5 m et attend que l'écart reste sous 20 cm et la vitesse sous 0,2 m/s pendant `duree_stationnaire` (5 s). Puis posé : precision landing (méthode A) ou descente en GUIDED (`methode_pose:=B`).
 - ArUco pas vu 3 s après le décollage, perdu plus de 3 s, ou centrage non tenu en `delai_centrage` (30 s) : LAND sur place. Raison : sans recherche, le drone ne doit pas partir en translation.
-- Méthode A : si la cible est perdue en LAND, c'est la Pixhawk qui décide, selon `PLND_STRICT`. Avec `PLND_STRICT 1` (config du drone), elle remonte pour chercher la cible. `methode_pose:=B` évite ce comportement : la mission garde la main jusqu'à 0,40 m.
+- Méthode A : si la cible est perdue en LAND, c'est la Pixhawk qui décide, selon `PLND_STRICT`. Avec `PLND_STRICT 1` (config du drone), elle remonte pour chercher la cible si elle est encore au-dessus de 0,75 m 4 s après la dernière détection. Depuis 1,5 m, cela n'est pas arrivé en SITL (22/12). `methode_pose:=B` évite ce comportement : la mission garde la main jusqu'à 0,40 m.
 
-**Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas à la fin de la mission 3, et en mission 4 si l'ArUco n'est pas vu. Observé en SITL.
+**Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas de tout LAND hors posé de précision : fin de la mission 3, repli, `/mission/atterrir`, LAND du pilote. Raison : depuis le 22/12, la Pixhawk ne reçoit de cible que pendant `PRECISION_LANDING`. Observé en SITL.
 
 **Testé le 11/12, hors ROS et en SITL sans GPS** (ArduCopter 4.7.2, `config/sitl_sans_gps.parm`, `sitl/banc_sitl.py`). Pas sous ROS 2, jamais en vol. Ces essais précèdent les corrections du 14/12 (liaison, annulation, fraîcheur des mesures, balayage) : à refaire.
 
@@ -72,15 +72,17 @@ Le servo est sur **MAIN 5** : `config/drone/largueur.parm` (SERVO5_FUNCTION = 28
 
 ## Posé
 
-**Méthode A, precision landing (par défaut).** Une fois au-dessus de l'ArUco 0, la mission passe en LAND. `/mission` relaie à la Pixhawk les mesures de l'ArUco 0 seulement, en LANDING_TARGET. ArduPilot centre et pose.
-- Raisons : ArduPilot corrige l'attitude et la latence (`PLND_LAG`), filtre le bruit et gère la cible perdue. Aucun gain à régler côté Pi.
+**Méthode A, precision landing (par défaut).** Une fois au-dessus de l'ArUco 0 (`PRECISION_LANDING`), `/mission` relaie à la Pixhawk les mesures de l'ArUco 0 seulement, en LANDING_TARGET. Elle tient le centrage en GUIDED pendant `duree_acquisition` (2,5 s), puis passe en LAND. ArduPilot centre et pose.
+- Raison des 2,5 s : ArduPilot met 2 s à initialiser son filtre après la première cible. Sans cette attente, il s'arrête en l'air (`PLND_STRICT 1`) ou descend sans corriger jusqu'à 0,65 m (`PLND_STRICT 0`). Observé en SITL.
+- Le relais est coupé dès la sortie de `PRECISION_LANDING`. Raison : avec `PLND_ENABLED 1`, ArduPilot suit la cible dans tout LAND. Avant le 22/12, le relais restait ouvert : un LAND du pilote, de l'opérateur ou d'un repli partait vers l'ArUco (1,2 à 1,5 m en SITL), ou montait à 3 m si l'ArUco n'était plus vu.
+- Raisons de la méthode : ArduPilot corrige l'attitude et la latence (`PLND_LAG`), filtre le bruit et gère la cible perdue. Aucun gain à régler côté Pi.
 - Prérequis : `config/drone/precland.parm`, plugin `landing_target` de MAVROS (`mavros_extras`) avec `listen_lt: true` (fait par `config/mavros.yaml`).
 
 **Méthode B, descente en GUIDED (repli).** `methode_pose:=B`. Descente centrée, puis LAND sous 0,40 m. Sert si A ne marche pas sur le drone.
 
 ## Surveillances, dans tous les états de vol
 
-- **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien. C'est la reprise par l'inter de mode.
+- **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien, LANDING_TARGET compris. C'est la reprise par l'inter de mode. Son LAND descend donc sur place, sauf dans un cas, avec `PLND_STRICT 1` : le pilote a repris la main **pendant le posé de précision**, reste plus de 4 s au-dessus de 0,75 m, puis passe en LAND. ArduPilot garde la cible en mémoire 180 s : il remonte de 1,5 m au-dessus d'elle (2,76 m en SITL), attend 7 s, puis descend. Deux parades vérifiées en SITL : `PLND_STRICT 0` (proposé dans `config/drone/vol_interieur_guided.parm`), ou passer en LAND le manche droit légèrement poussé, ce qui annule le precision landing (`LAND_REPOSITION 1`).
 - **Dernier `/mavros/state` reçu il y a plus de 2,5 s** (ou Pixhawk déconnectée selon MAVROS) : `PERTE_LIAISON`, la mission n'envoie plus rien. Le seuil part de l'âge réel de l'état. Raisons : MAVROS ne publie cet état qu'au HEARTBEAT, à 1 Hz, et 2,5 s tolèrent un HEARTBEAT manqué ; la mission abandonne avant qu'ArduPilot n'arrête la dernière consigne de vitesse (`GUID_TIMEOUT`, 3 s). Le pilote reprend.
 - **Désarmé en vol** : `ECHEC`.
 - **Mission de plus de 240 s** ou **ArUco non trouvé** : atterrissage sur place, sans larguer.

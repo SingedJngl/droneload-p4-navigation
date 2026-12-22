@@ -90,9 +90,10 @@ def test_mission2_sequence_et_pince():
     t_arme = next(t for t, c in sim.commandes if isinstance(c, m.Armer))
     assert pinces[0][1] is False and pinces[0][0] < t_arme      # serrée avant l'armement
     assert [lacher for _, lacher in pinces] == [False, True]    # un seul largage
-    # Precision landing seulement sur l'ArUco 0 : jamais l'ArUco 1 relayé à la Pixhawk.
+    # Precision landing seulement sur l'ArUco 0 : jamais l'ArUco 1 relayé à la Pixhawk. Relais
+    # ouvert à l'entrée de PRECISION_LANDING, coupé à la sortie.
     suivis = [c.ident for _, c in sim.commandes if isinstance(c, m.SuivreCible)]
-    assert suivis == [None, 0]
+    assert suivis == [0, None]
 
 
 def test_mission2_aruco0_retrouve_par_la_memoire():
@@ -814,3 +815,100 @@ def test_reinitialiser_enchaine_deux_missions_2_completes():
     assert sim.machine.largages == 1 and len(sim.largages) == 2
     assert sim.erreur(0) <= 0.20
 
+
+# ==================================================== lot du 22/12 : sécurité
+
+# ------------------- LANDING_TARGET relayé pendant PRECISION_LANDING seulement
+
+class SimulateurRelais(Simulateur):
+    """Vérifie à chaque pas que l'ArUco n'est relayé que pendant PRECISION_LANDING.
+
+    Raison : avec PLND_ENABLED, ArduPilot suit la cible relayée dans tout LAND, y compris celui
+    du pilote, de l'opérateur ou d'un repli (observé en SITL le 22/12)."""
+
+    def dynamique(self, dt):
+        en_pose = self.machine.etat == m.PRECISION_LANDING
+        assert self.id_suivi == (self.machine.etape.ident if en_pose else None), self.machine.etat
+        super().dynamique(dt)
+
+
+def _jusqu_a(sim, etat):
+    while sim.machine.etat != etat:
+        assert sim.t < 100, textes(sim)
+        sim.executer(duree=sim.t + 0.05)
+    return sim
+
+
+@pytest.mark.parametrize("mission, methode", [(1, "A"), (1, "B"), (2, "A"), (3, "A"), (4, "A"),
+                                              (4, "B")])
+def test_relais_seulement_en_precision_landing(mission, methode):
+    aruco = {4: {0: (0.1, 0.0)}}.get(mission, {1: (1.3, -0.3), 0: (1.9, 0.4)})
+    sim = SimulateurRelais(reglages(), m.plan_mission(mission, methode), Scenario(aruco=aruco), 0)
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    relayes = {c.ident for _, c in sim.commandes if isinstance(c, m.SuivreCible)} - {None}
+    assert relayes == ({0} if mission != 3 and methode == "A" else set())
+
+
+@pytest.mark.parametrize("cause", ["operateur", "batterie"])
+def test_repli_pendant_l_approche_descend_sur_place(cause):
+    """ArUco en vue : le LAND de repli ne doit pas y emmener le drone."""
+    sim = SimulateurRelais(reglages(), m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.APPROCHE)
+    if cause == "operateur":
+        acceptee, _, cmds = sim.machine.forcer_atterrissage(sim.t)
+        assert acceptee
+        for c in cmds:
+            sim.appliquer(c)
+    else:
+        sim.s.batterie_faible_a = sim.t
+    avant = sim.pos
+    assert sim.erreur(0) > 0.5                 # assez loin pour voir un déplacement
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert math.hypot(sim.pos.x - avant.x, sim.pos.y - avant.y) < 0.15     # distance d'arrêt
+
+
+@pytest.mark.parametrize("cas", ["pilote", "liaison", "desarme"])
+def test_toute_sortie_de_precision_landing_coupe_le_relais(cas):
+    sim = SimulateurRelais(reglages(), m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.PRECISION_LANDING)
+    assert sim.id_suivi == 0
+    if cas == "pilote":
+        sim.mode = "LOITER"
+    elif cas == "liaison":
+        sim.s.coupure_liaison_a = sim.t
+    else:
+        sim.arme = False
+    sim.executer(duree=sim.t + 5.0)
+    attendu = {"pilote": m.REPRISE_MANUELLE, "liaison": m.PERTE_LIAISON, "desarme": m.ECHEC}
+    assert sim.machine.etat == attendu[cas], textes(sim)
+    assert sim.id_suivi is None
+
+
+def test_cible_relayee_avant_l_ordre_land():
+    """ArduPilot met 2 s à initialiser son filtre : le centrage est tenu en GUIDED d'ici là."""
+    r = reglages()
+    sim = SimulateurRelais(r, m.plan_mission(1), Scenario(aruco={0: (1.5, 0.2)}), 0).executer()
+    t_relais = next(t for t, c in sim.commandes if isinstance(c, m.SuivreCible))
+    t_land = next(t for t, c in sim.commandes if c == m.ChangerMode("LAND"))
+    assert t_land - t_relais == pytest.approx(r.duree_acquisition, abs=0.1)
+    consignes = [c for t, c in sim.commandes
+                 if t_relais < t < t_land and isinstance(c, m.ConsigneVitesse)]
+    assert len(consignes) >= 0.9 * r.duree_acquisition / 0.05      # une à chaque pas
+    assert all(math.hypot(c.vx, c.vy) <= r.vitesse_xy_max + 1e-9 for c in consignes)
+
+
+def test_cible_perdue_pendant_l_acquisition():
+    """Plus de cible après l'ouverture du relais : arrêt sur place, puis LAND au même délai."""
+    r = reglages()
+    sim = SimulateurRelais(r, m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.PRECISION_LANDING)
+    t_entree, sim.s.visibles = sim.t, False
+    sim.executer()
+    t_land = next(t for t, c in sim.commandes if c == m.ChangerMode("LAND"))
+    assert t_land - t_entree == pytest.approx(r.duree_acquisition, abs=0.1)
+    dernieres = [c for t, c in sim.commandes if isinstance(c, m.ConsigneVitesse)
+                 and t_entree + r.perte_cible + 0.2 < t < t_land]
+    assert dernieres and all(c.vx == c.vy == 0.0 for c in dernieres)
+    assert sim.machine.etat == m.TERMINEE, textes(sim)

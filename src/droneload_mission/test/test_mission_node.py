@@ -571,3 +571,57 @@ def test_reinitialiser_noeud_securites_et_attente_nouveau_demarrer(noeud_module)
     noeud._pas()
     assert noeud.machine.etat == m.ORIGINE
 
+
+# ==================================================== lot du 22/12 : sécurité
+
+def _passer(noeud, etat, t):
+    """Impose un état à la machine du nœud, commandes de transition exécutées."""
+    cmds = []
+    noeud.machine._passer(etat, t, cmds)
+    for c in cmds:
+        noeud._executer(c)
+
+
+def _en_vol(module, etat, **surcharges):
+    """Nœud de mission 1 qui finit son décollage à t = 1 s, puis passe dans `etat`."""
+    noeud = _noeud(module, **surcharges)
+    _a(noeud, 1.0)
+    noeud._sur_etat(_etat(module, arme=True))
+    noeud._sur_pose(_pose(1.0))
+    noeud._sur_vitesse(_vitesse())
+    machine = noeud.machine
+    machine.t_armement, machine.t_derniere_liaison = 0.0, 1.0
+    machine.depart, machine.cap, machine.sol = (0.0, 0.0), (1.0, 0.0), 0.0
+    machine.etat = m.DECOLLAGE
+    noeud._pas()                                       # hauteur de vol atteinte : 1re étape
+    assert machine.etat == m.RECHERCHE and not noeud.get_logger().errors
+    _passer(noeud, etat, 1.0)
+    return noeud
+
+
+def test_landing_target_seulement_pendant_precision_landing(noeud_module):
+    noeud = _en_vol(noeud_module, m.APPROCHE)
+    relayes = noeud.publieurs["/mavros/landing_target/raw"].messages
+    noeud._sur_cible(0, _cible(1.0))
+    assert relayes == []                               # approche : la Pixhawk ne voit rien
+
+    _passer(noeud, m.PRECISION_LANDING, 1.0)
+    noeud._sur_cible(0, _cible(1.0))
+    assert len(relayes) == 1
+
+    # Le pilote reprend la main : plus rien ne part, son LAND restera vertical.
+    noeud._sur_etat(_etat(noeud_module, arme=True, mode="LOITER"))
+    noeud._pas()
+    assert noeud.machine.etat == m.REPRISE_MANUELLE
+    noeud._sur_cible(0, _cible(1.0))
+    assert len(relayes) == 1
+    assert not noeud.get_logger().errors
+
+
+def test_atterrir_pendant_l_approche_ne_relaie_rien(noeud_module):
+    noeud = _en_vol(noeud_module, m.APPROCHE)
+    assert noeud._atterrir(None, SimpleNamespace()).success
+    noeud._pas()
+    assert [r.custom_mode for r in noeud.srv_mode.appels] == ["LAND"]
+    noeud._sur_cible(0, _cible(1.0))
+    assert noeud.publieurs["/mavros/landing_target/raw"].messages == []

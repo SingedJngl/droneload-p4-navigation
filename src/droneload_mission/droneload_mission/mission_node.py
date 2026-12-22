@@ -11,7 +11,8 @@ Paramètre `mission` :
 Entrées : état, position, vitesse et attitude de la Pixhawk par MAVROS, télémètre, batterie,
 `/vision/cible_<id>` pour chaque ArUco du plan. Sorties : appels de service MAVROS, consignes
 GUIDED, ordre de la pince (MAV_CMD_DO_GRIPPER) et, pour l'ArUco de posé, relais des mesures en
-LANDING_TARGET vers le precision landing d'ArduPilot.
+LANDING_TARGET vers le precision landing d'ArduPilot. Ce relais n'est ouvert que pendant
+PRECISION_LANDING : hors de cet état, tout LAND (pilote, opérateur, repli) reste sur place.
 
 Démarrage : `ros2 service call /mission/demarrer std_srvs/srv/Trigger` (ou paramètre
 `demarrage_auto`). Refusé tant que MAVROS n'est pas connecté à la Pixhawk. Atterrissage sur
@@ -103,7 +104,7 @@ class NoeudMission(Node):
         self.origine_recue = False
         self.t_origine = None                       # premier envoi de l'origine EKF
         self.mesures = {}
-        self.id_suivi = None                        # ArUco relayé en LANDING_TARGET
+        self.id_suivi = None                        # ArUco relayé en LANDING_TARGET, ou aucun
         self.attitudes = deque(maxlen=100)          # (temps, quaternion) pour dater l'attitude
         self.positions = deque(maxlen=100)          # (temps, Vecteur) pour dater la position
         self.t_poses = deque(maxlen=40)             # instants de réception de pose (cadence)

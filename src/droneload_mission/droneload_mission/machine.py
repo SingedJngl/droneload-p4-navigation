@@ -31,6 +31,11 @@ RECHERCHE va d'abord vers la position mémorisée de l'ArUco s'il a déjà été
 l'ArUco 0 est souvent vu pendant l'approche de l'ArUco 1). Sinon, elle balaie la ligne du cap de
 décollage : aller jusqu'à `distance_recherche_max`, puis retour au point de décollage.
 
+PRECISION_LANDING ouvre le relais de l'ArUco en LANDING_TARGET, tient le centrage en GUIDED
+pendant `duree_acquisition`, puis passe en LAND. Le relais est coupé dès la sortie de cet état.
+Raison : avec PLND_ENABLED, ArduPilot suit la dernière cible reçue dans tout LAND, y compris
+celui du pilote ou d'un repli.
+
 ATTERRISSAGE sert aussi de repli (ArUco non trouvé, batterie, durée) : LAND sur place.
 États finaux d'erreur : REPRISE_MANUELLE (le pilote a changé de mode), PERTE_LIAISON, ECHEC.
 Dans ces états, la machine n'envoie plus aucune commande.
@@ -174,7 +179,9 @@ class Pince:
 
 @dataclass(frozen=True)
 class SuivreCible:
-    """Indique au nœud quel ArUco relayer en LANDING_TARGET (precision landing)."""
+    """Indique au nœud quel ArUco relayer en LANDING_TARGET (precision landing), ou aucun.
+
+    Envoyée à l'entrée et à la sortie de PRECISION_LANDING, par `Machine._passer`."""
     ident: Optional[int]
 
 
@@ -239,6 +246,11 @@ class Reglages:
     duree_stable: float = 1.0          # s
     duree_apres_largage: float = 1.5   # s de stationnaire après l'ordre de largage
     vitesse_descente: float = 0.25     # m/s
+    # posé, méthode A
+    # s de centrage, ArUco relayé, avant LAND. ArduPilot met 2 s à initialiser son filtre après
+    # la première cible (EKF_INIT_TIME_MS, AC_PrecLand.cpp, 4.7.2) : il descendrait sans corriger
+    # avec PLND_STRICT 0, ou s'arrêterait en l'air avec PLND_STRICT 1.
+    duree_acquisition: float = 2.5
     # posé, méthode B
     hauteur_finale: float = 0.40       # m, sous laquelle on passe en LAND
     position_camera: Vecteur = field(default_factory=lambda: Vecteur(0.0, 0.0, 0.0))
@@ -306,6 +318,12 @@ class Machine:
 
     def _passer(self, etat, t, cmds, raison=""):
         cmds.append(Journal(f"{self.etat} → {etat}" + (f" : {raison}" if raison else "")))
+        # Seul endroit qui ouvre et coupe le relais LANDING_TARGET : aucune sortie de
+        # PRECISION_LANDING, état final compris, ne peut le laisser ouvert.
+        if etat == PRECISION_LANDING:
+            cmds.append(SuivreCible(self.etape.ident))
+        elif self.etat == PRECISION_LANDING:
+            cmds.append(SuivreCible(None))
         self.etat, self.t_etat, self.t_demande = etat, t, -1e9
         self.t_stable_depuis = None
         self.t_ralliement_memoire = None
@@ -625,13 +643,10 @@ class Machine:
             self.i_etape += 1
         e = self.etape
         if isinstance(e, PoserSurPlace):
-            cmds.append(SuivreCible(None))
             self._passer(STATIONNAIRE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
                          "stationnaire au-dessus du point de décollage, puis posé")
             return
         ident = e.ident
-        poser_a = isinstance(e, Poser) and e.methode == "A"
-        cmds.append(SuivreCible(ident if poser_a else None))
         self.sens_balayage = 1
         if isinstance(e, Poser) and not e.chercher:
             self._passer(APPROCHE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
@@ -830,7 +845,12 @@ class Machine:
     # ----------------------------------------------------------------- posé
 
     def _etat_precision_landing(self, o, cmds):
-        # ArduPilot centre et pose à partir des LANDING_TARGET relayés par le nœud.
+        # ArduPilot centre et pose à partir des LANDING_TARGET relayés par le nœud. Le relais
+        # vient de s'ouvrir : on tient le centrage le temps que son filtre s'initialise.
+        if o.mode != "LAND" and o.t - self.t_etat < self.r.duree_acquisition:
+            _, consigne = self._centrer(o, self.etape.ident, self._vz_vers(o, self.r.hauteur_vol))
+            cmds.append(consigne)
+            return
         if o.mode != "LAND" and self._relancer(o.t):
             cmds.append(ChangerMode("LAND"))
 
