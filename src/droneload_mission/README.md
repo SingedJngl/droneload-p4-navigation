@@ -38,7 +38,7 @@ Raison : après les échecs en vol des missions complètes, on sépare les diffi
 
 Réglages dans `config/mission.yaml` : `hauteur_vol` (1,5 m), `duree_stationnaire`, `delai_centrage`. Toutes les sécurités des missions 1 et 2 restent actives (liste plus bas).
 
-## Niveau de preuve au 09/12/2026
+## Niveau de preuve au 22/12/2026
 
 | Élément | Niveau |
 |---|---|
@@ -46,10 +46,13 @@ Réglages dans `config/mission.yaml` : `hauteur_vol` (1,5 m), `duree_stationnair
 | Détection ArUco sur images synthétiques, au cm près | testé hors ROS |
 | Machine à états des deux missions, cas dégradés | testé hors ROS, puis testé en SITL par `sitl/banc_sitl.py` (pymavlink, sans ROS) |
 | Largage par MAV_CMD_DO_GRIPPER sur SERVO5 | testé en SITL (pince simulée) |
-| Nœuds `/vision`, `/mission`, `/vision` simulée, launch files | **écrits, jamais lancés sous ROS 2** |
+| `/mission`, `/vision` simulée, `sitl.launch.py`, avec MAVROS 2.16.0 | testés en SITL sous ROS 2 Jazzy (22/12), missions 1 et 2 |
+| `/vision` avec la caméra du Pi, `drone.launch.py` | lancés sur le Pi (11/12) ; premier vol GUIDED avec dérive (log 74) |
+| Corrections du 22/12 : relais LANDING_TARGET, `/vision` exigée, garde contre l'éloignement | testées hors ROS, en SITL et sous ROS 2 en SITL, **jamais en vol** |
+| Caméra figée, image en erreur | testé hors ROS avec une fausse Picamera2, **pas sur le Pi** |
 | Tout le reste | jamais testé en vol |
 
-Le banc SITL fait tourner la même machine à états que le nœud `/mission`, contre le vrai code d'ArduPilot 4.7.2. Il ne teste pas la couche MAVROS : noms de topics, QoS, plugin `landing_target`, service `cmd/command`. C'est le premier essai à faire avec ROS. Résultats : `logs/2026-12-09-campagne-sitl-missions.md`.
+Le banc SITL fait tourner la même machine à états que le nœud `/mission`, contre le vrai code d'ArduPilot 4.7.2. Résultats : `logs/2026-12-09-campagne-sitl-missions.md`. Il ne teste pas la couche MAVROS : noms de topics, QoS, plugin `landing_target`, service `cmd/command`. Elle a été essayée le 22/12 avec `sitl.launch.py`, sous ROS 2 Jazzy et MAVROS 2.16.0 de RoboStack, pas avec les paquets apt du Pi.
 
 ## Comment le drone trouve les ArUco
 
