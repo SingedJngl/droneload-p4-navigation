@@ -11,15 +11,18 @@ Sources d'image (paramètre `source`) :
 - `ros` : topic sensor_msgs/Image (caméra Gazebo `/camera/image`) ;
 - `v4l2` : webcam ou caméra exposée en /dev/videoN, pour les essais sur PC.
 
-Démarrage et pannes (contrat v4) : avec la caméra du Pi, pas de démarrage sans la bonne
-calibration ; si la caméra ne répond pas, « ERREUR caméra » sur `/vision/etat`, puis arrêt
-du nœud avec le code 1. Le reste du lancement continue.
+Démarrage et pannes (contrat v5) : avec la caméra du Pi, pas de démarrage sans la bonne
+calibration ; si la caméra ne répond pas ou se fige, « ERREUR caméra » sur `/vision/etat`, puis
+arrêt du nœud avec le code 1. Une image en erreur est sautée ; ERREURS_MAX de suite valent une
+panne, « ERREUR traitement ». Le reste du lancement continue.
 """
 
+import contextlib
 import math
 import sys
 import threading
 import time
+import traceback
 
 import numpy as np
 import rclpy
@@ -38,8 +41,16 @@ from .detection import DetecteurAruco, Intrinseques, annoter
 from .geometrie import Vecteur, ecart_flu
 
 
+# Caméra figée (contrat v5) : s sans image avant de déclarer la panne. L'ouverture de la caméra
+# et le premier réglage demandent plus de temps.
+DELAI_IMAGE = 2.0
+DELAI_PREMIERE_IMAGE = 10.0
+# Images en erreur de suite avant de déclarer la panne : 1 s à 15 images/s.
+ERREURS_MAX = 15
+
+
 class ErreurVision(RuntimeError):
-    """Panne qui interdit de continuer : sans vision valable, le nœud s'arrête (contrat v4)."""
+    """Panne qui interdit de continuer : sans vision valable, le nœud s'arrête (contrat v5)."""
 
 
 class NoeudVision(Node):
@@ -68,7 +79,8 @@ class NoeudVision(Node):
         self.decalage_hauteur = p("decalage_hauteur_camera", 0.0).value
         self.cadence_image = p("cadence_image_annotee_hz", 5.0).value
 
-        self.erreur_fatale = None        # texte de la panne de caméra, lu par _surveiller
+        self.erreur_fatale = None        # texte de la panne, lu par _surveiller
+        self.erreurs_de_suite = 0        # images en erreur depuis la dernière image traitée
         self.meta_capture = None         # (ExposureTime en µs, AnalogueGain) de la dernière image
         if fichier_calib:
             try:
@@ -126,6 +138,7 @@ class NoeudVision(Node):
                                      qos_profile_sensor_data)
         elif self.source in ("picamera2", "v4l2"):
             self.create_timer(0.5, self._surveiller)
+            self.t_image, self.delai_image = time.monotonic(), DELAI_PREMIERE_IMAGE
             self._arret = threading.Event()
             self._fil = threading.Thread(target=self._boucle_capture, daemon=True)
             self._fil.start()
@@ -140,8 +153,9 @@ class NoeudVision(Node):
             self.telemetre = (float(msg.range), self.get_clock().now())
 
     def _sur_image_ros(self, msg):
-        image = self.pont.imgmsg_to_cv2(msg, desired_encoding="bgr8")
-        self.traiter(image, Time.from_msg(msg.header.stamp))
+        with self._sauter_si_erreur():
+            image = self.pont.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+            self.traiter(image, Time.from_msg(msg.header.stamp))
 
     def _verifier_capture(self, capture):
         """Refuse une calibration faite dans d'autres conditions : la focale ne vaudrait plus."""
@@ -167,8 +181,32 @@ class NoeudVision(Node):
                 self._capture_picamera2()
             else:
                 self._capture_v4l2()
-        except Exception as e:  # noqa: BLE001 — toute panne de capture doit se voir (contrat v4)
+        except ErreurVision:
+            pass                         # déjà annoncée par _echec ; _surveiller arrête le nœud
+        except Exception as e:  # noqa: BLE001 — toute panne de capture doit se voir (contrat v5)
             self._echec(f"ERREUR caméra : {type(e).__name__} : {e}")
+
+    def _image_recue(self):
+        # t_image d'abord : _surveiller lit les deux depuis un autre fil.
+        self.t_image = time.monotonic()
+        self.delai_image = DELAI_IMAGE
+
+    @contextlib.contextmanager
+    def _sauter_si_erreur(self):
+        """Une image dont le traitement échoue est journalisée puis sautée : une erreur isolée ne
+        doit pas couper la vision en vol. ERREURS_MAX de suite valent une panne (contrat v5)."""
+        try:
+            yield
+        except Exception as e:  # noqa: BLE001
+            self.erreurs_de_suite += 1
+            self.get_logger().error("Image sautée :\n" + traceback.format_exc(),
+                                    throttle_duration_sec=2.0)
+            if self.erreurs_de_suite >= ERREURS_MAX:
+                self._echec(f"ERREUR traitement : {self.erreurs_de_suite} images en erreur de "
+                            f"suite ({type(e).__name__} : {e})")
+                raise ErreurVision(self.erreur_fatale) from e
+        else:
+            self.erreurs_de_suite = 0
 
     def _controles_picamera2(self, disponibles):
         controles = {"FrameRate": float(self.cadence)}
@@ -200,7 +238,9 @@ class NoeudVision(Node):
             cam.configure(config)
             cam.start()
             while not self._arret.is_set() and rclpy.ok():
+                # Attend l'image sans limite de temps : c'est _surveiller qui voit une caméra figée.
                 requete = cam.capture_request()
+                self._image_recue()
                 try:
                     image = requete.make_array("main")
                     meta = requete.get_metadata()
@@ -211,7 +251,8 @@ class NoeudVision(Node):
                 # à l'horloge ROS pour horodater à la capture, comme le demande le contrat.
                 age = time.monotonic() - meta.get("SensorTimestamp", time.monotonic_ns()) / 1e9
                 stamp = self.get_clock().now() - Duration(seconds=max(age, 0.0))
-                self.traiter(image, stamp)     # RGB888 de Picamera2 = BGR en mémoire
+                with self._sauter_si_erreur():
+                    self.traiter(image, stamp)     # RGB888 de Picamera2 = BGR en mémoire
         finally:
             cam.close()
 
@@ -235,20 +276,24 @@ class NoeudVision(Node):
                     time.sleep(0.033)
                     continue
                 echecs = 0
-                if image.shape[1] != self.largeur or image.shape[0] != self.hauteur_px:
-                    image = cv2.resize(image, (self.largeur, self.hauteur_px))
-                self.traiter(image, stamp)
+                self._image_recue()
+                with self._sauter_si_erreur():
+                    if image.shape[1] != self.largeur or image.shape[0] != self.hauteur_px:
+                        image = cv2.resize(image, (self.largeur, self.hauteur_px))
+                    self.traiter(image, stamp)
         finally:
             cap.release()
 
     def _echec(self, texte):
-        """Panne de caméra : la dire au journal et sur /vision/etat, puis arrêter le nœud."""
+        """Panne : la dire au journal et sur /vision/etat. L'arrêt du nœud suit (ErreurVision)."""
         self.erreur_fatale = texte
         self.get_logger().error(texte)
         self.pub_texte.publish(String(data=texte))
 
     def _surveiller(self):
         # Appelé par l'exécuteur ROS : l'exception remonte jusqu'à main(), qui arrête le nœud.
+        if not self.erreur_fatale and time.monotonic() - self.t_image > self.delai_image:
+            self._echec(f"ERREUR caméra : aucune image depuis {self.delai_image:.0f} s")
         if self.erreur_fatale:
             raise ErreurVision(self.erreur_fatale)
 
@@ -349,7 +394,7 @@ def main():
         noeud = NoeudVision()
         rclpy.spin(noeud)
     except ErreurVision as e:
-        # Arrêt franc (contrat v4) : message en clair dans le terminal du lancement, code 1.
+        # Arrêt franc (contrat v5) : message en clair dans le terminal du lancement, code 1.
         get_logger("vision").fatal(f"ARRÊT de /vision : {e}")
         code = 1
     except (KeyboardInterrupt, ExternalShutdownException):

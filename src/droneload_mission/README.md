@@ -111,7 +111,10 @@ Arguments utiles : `methode_pose:=B`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission 
 - `/vision` ne tourne pas, pour les missions 1, 2 et 4 (contrat v5) : rien sur `/vision/etat` depuis 1 s, ou un texte « ERREUR ». Raison : le drone décollerait pour chercher l'ArUco à l'aveugle. La réponse donne la cause. Si `/vision` s'arrête après la demande, `/mission` n'arme pas et finit en `ECHEC` au bout de `delai_armement` (30 s). La mission 3 n'utilise pas la vision et démarre sans elle ;
 - la mission est déjà lancée ou finie.
 
-Pannes de la vision (contrat v4, `docs/interface-vision-mission.md`) : si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux.
+Pannes de la vision (contrat v5, `docs/interface-vision-mission.md`) :
+- la caméra ne s'ouvre pas, ou ne rend plus d'image pendant 2 s (10 s au démarrage) : `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Raison du délai : Picamera2 attend une image sans limite de temps, une caméra figée restait donc silencieuse ;
+- une image dont le traitement échoue : journalisée puis sautée. 15 de suite : « ERREUR traitement : … », puis arrêt ;
+- le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux. Rien ne relance `/vision`, il faut relancer le launch.
 
 Suivi pendant le vol : `/mission/etat` et `/vision/etat`. `/mission/etat` n'est publié qu'aux changements d'état, en TRANSIENT_LOCAL. Raison : un abonné qui arrive après coup reçoit quand même les derniers états. Avec `ros2 topic echo`, ajouter `--qos-durability transient_local --qos-reliability reliable`.
 
