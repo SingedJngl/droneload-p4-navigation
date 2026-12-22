@@ -215,6 +215,7 @@ class Observation:
     tension_element: Optional[float] = None   # V par élément, None si inconnue
     origine_recue: bool = False               # GPS_GLOBAL_ORIGIN renvoyé par la Pixhawk
     demarrage: bool = False                   # ordre de l'opérateur
+    defaut_vision: str = ""                   # /vision ne tourne pas : raison. Vide si tout va bien
     mesures: Dict[int, Mesure] = field(default_factory=dict)   # dernière mesure par ArUco
 
 
@@ -615,14 +616,18 @@ class Machine:
             self.t_demande = o.t
             return
         if o.t - self.t_etat > self.r.delai_armement:
-            armer_envoye = self.t_demande >= self.t_etat
-            self._passer(ECHEC, o.t, cmds,
-                         "armement refusé (voir les messages de pré-armement)" if armer_envoye
-                         else "pas de position EKF fraîche, armement non demandé")
+            if self.t_demande >= self.t_etat:
+                raison = "armement refusé (voir les messages de pré-armement)"
+            elif o.defaut_vision:
+                raison = f"/vision ne tourne pas ({o.defaut_vision}), armement non demandé"
+            else:
+                raison = "pas de position EKF fraîche, armement non demandé"
+            self._passer(ECHEC, o.t, cmds, raison)
             return
         # Pas d'armement sans position fraîche : le point de décollage et la référence de hauteur
-        # sont relevés à l'armement.
-        if o.position is not None and self._relancer(o.t):
+        # sont relevés à l'armement. Ni sans vision, si la mission vise un ArUco : le drone
+        # décollerait pour chercher à l'aveugle.
+        if o.position is not None and not o.defaut_vision and self._relancer(o.t):
             cmds.append(Armer())
 
     def _etat_decollage(self, o, cmds):

@@ -106,7 +106,10 @@ Argument obligatoire avec la caméra du Pi : `fichier_calibration:=/chemin/calib
 
 Arguments utiles : `methode_pose:=B`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission Planner en Wi-Fi), `source:=v4l2`.
 
-`/mission/demarrer` répond `success: false`, sans rien retenir, si MAVROS n'est pas connecté à la Pixhawk ou si la mission est déjà lancée ou finie. Raison : un démarrage retenu sans liaison partirait au retour de la liaison, sans nouvelle demande. Le service ne regarde pas `/vision` : la mission 3 démarre sans elle.
+`/mission/demarrer` répond `success: false`, sans rien retenir, dans trois cas :
+- MAVROS n'est pas connecté à la Pixhawk. Raison : un démarrage retenu sans liaison partirait au retour de la liaison, sans nouvelle demande ;
+- `/vision` ne tourne pas, pour les missions 1, 2 et 4 (contrat v5) : rien sur `/vision/etat` depuis 1 s, ou un texte « ERREUR ». Raison : le drone décollerait pour chercher l'ArUco à l'aveugle. La réponse donne la cause. Si `/vision` s'arrête après la demande, `/mission` n'arme pas et finit en `ECHEC` au bout de `delai_armement` (30 s). La mission 3 n'utilise pas la vision et démarre sans elle ;
+- la mission est déjà lancée ou finie.
 
 Pannes de la vision (contrat v4, `docs/interface-vision-mission.md`) : si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux.
 

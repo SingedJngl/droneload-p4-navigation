@@ -306,6 +306,11 @@ def _etat(module, connecte=True, arme=False, mode="GUIDED"):
     return module.State(connected=connecte, armed=arme, mode=mode)
 
 
+def _vision(noeud, texte="aucun ArUco vu"):
+    """Un message de /vision/etat, publié par /vision à chaque image."""
+    noeud._sur_etat_vision(SimpleNamespace(data=texte))
+
+
 def _cible(t, x=0.3, y=-0.1, z=-1.5):
     return SimpleNamespace(header=SimpleNamespace(stamp=_stamp(t)),
                            point=SimpleNamespace(x=x, y=y, z=z))
@@ -408,6 +413,7 @@ def test_flux_pas_de_relance_en_attente_avant_l_origine(noeud_module):
         noeud._pas()
     assert len(noeud.srv_commande.appels) == salve
     # Démarrage : l'origine part, puis une pose absente 5 s après elle est anormale.
+    _vision(noeud)
     assert noeud._demarrer(None, SimpleNamespace()).success
     t_origine = None
     for i in range(int(30.0 / 0.05), int(42.0 / 0.05)):
@@ -452,6 +458,7 @@ def test_flux_redemandes_seulement_si_mavros_perd_la_pixhawk(noeud_module):
 
 def test_demarrer_refuse_sans_liaison_mavros(noeud_module):
     noeud = _noeud(noeud_module)
+    _vision(noeud)
     rep = noeud._demarrer(None, SimpleNamespace())
     assert rep.success is False and not noeud.demarrage
     _a(noeud, 1.0)
@@ -462,6 +469,7 @@ def test_demarrer_refuse_sans_liaison_mavros(noeud_module):
     assert noeud._demarrer(None, SimpleNamespace()).success is False
     assert not noeud.demarrage
     noeud._sur_etat(_etat(noeud_module, mode="STABILIZE"))
+    _vision(noeud)
     rep = noeud._demarrer(None, SimpleNamespace())
     assert rep.success and noeud.demarrage
 
@@ -566,6 +574,7 @@ def test_reinitialiser_noeud_securites_et_attente_nouveau_demarrer(noeud_module)
         noeud._pas()
     assert noeud.machine.etat == m.ATTENTE
 
+    _vision(noeud)
     assert noeud._demarrer(None, SimpleNamespace()).success
     _a(noeud, 3.9)
     noeud._pas()
@@ -625,3 +634,69 @@ def test_atterrir_pendant_l_approche_ne_relaie_rien(noeud_module):
     assert [r.custom_mode for r in noeud.srv_mode.appels] == ["LAND"]
     noeud._sur_cible(0, _cible(1.0))
     assert noeud.publieurs["/mavros/landing_target/raw"].messages == []
+
+
+# --------------------------- pas de décollage sans /vision vivante (contrat v5)
+
+def test_demarrer_refuse_sans_vision(noeud_module):
+    noeud = _noeud(noeud_module)                       # mission 1, vise l'ArUco 0
+    assert "/vision/etat" in noeud.abonnements
+    _a(noeud, 1.0)
+    noeud._sur_etat(_etat(noeud_module, mode="STABILIZE"))
+
+    rep = noeud._demarrer(None, SimpleNamespace())     # /vision jamais lancée
+    assert rep.success is False and "/vision" in rep.message and not noeud.demarrage
+
+    _vision(noeud)
+    _a(noeud, 1.0 + noeud_module.AGE_MAX_VISION + 0.1)          # /vision arrêtée depuis
+    rep = noeud._demarrer(None, SimpleNamespace())
+    assert rep.success is False and "/vision" in rep.message and not noeud.demarrage
+
+    _vision(noeud, "ERREUR caméra : aucune image depuis 2 s")   # panne annoncée
+    rep = noeud._demarrer(None, SimpleNamespace())
+    assert rep.success is False and "aucune image depuis 2 s" in rep.message
+    assert not noeud.demarrage
+
+    _vision(noeud)                                     # /vision relancée
+    assert noeud._demarrer(None, SimpleNamespace()).success and noeud.demarrage
+
+
+def test_pas_d_armement_si_la_vision_s_arrete_apres_demarrer(noeud_module):
+    """/vision tombe entre /mission/demarrer et l'armement : on attend, puis on renonce."""
+    noeud = _noeud(noeud_module)
+    noeud.machine._passer(m.ARMEMENT, 0.0, [])
+    delai = noeud.reglages.delai_armement
+    t = 0.0
+    while noeud.machine.etat == m.ARMEMENT and t < delai + 5:
+        t += 0.05
+        _a(noeud, t)
+        noeud._sur_etat(_etat(noeud_module))
+        noeud._sur_pose(_pose(t, z=0.0))
+        noeud._pas()
+    assert noeud.srv_armement.appels == []
+    assert noeud.machine.etat == m.ECHEC and "/vision" in noeud.machine.raison
+    assert t == pytest.approx(delai, abs=0.2)
+    assert not noeud.get_logger().errors
+
+
+def test_armement_des_que_la_vision_repond(noeud_module):
+    noeud = _noeud(noeud_module)
+    noeud.machine._passer(m.ARMEMENT, 0.0, [])
+    _a(noeud, 1.0)
+    noeud._sur_etat(_etat(noeud_module))
+    noeud._sur_pose(_pose(1.0, z=0.0))
+    noeud._pas()
+    assert noeud.srv_armement.appels == []
+    _vision(noeud, "ArUco 0 vu, hauteur inconnue")     # au sol, pas d'écart, mais elle tourne
+    noeud._pas()
+    assert [a.value for a in noeud.srv_armement.appels] == [True]
+
+
+def test_mission3_arme_sans_vision(noeud_module):
+    noeud = _noeud(noeud_module, mission=3)
+    noeud.machine._passer(m.ARMEMENT, 0.0, [])
+    _a(noeud, 1.0)
+    noeud._sur_etat(_etat(noeud_module))
+    noeud._sur_pose(_pose(1.0, z=0.0))
+    noeud._pas()
+    assert [a.value for a in noeud.srv_armement.appels] == [True]

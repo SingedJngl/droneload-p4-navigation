@@ -9,14 +9,16 @@ Paramètre `mission` :
   recherche ; ArUco non vu ou perdu = LAND sur place).
 
 Entrées : état, position, vitesse et attitude de la Pixhawk par MAVROS, télémètre, batterie,
-`/vision/cible_<id>` pour chaque ArUco du plan. Sorties : appels de service MAVROS, consignes
-GUIDED, ordre de la pince (MAV_CMD_DO_GRIPPER) et, pour l'ArUco de posé, relais des mesures en
-LANDING_TARGET vers le precision landing d'ArduPilot. Ce relais n'est ouvert que pendant
-PRECISION_LANDING : hors de cet état, tout LAND (pilote, opérateur, repli) reste sur place.
+`/vision/cible_<id>` pour chaque ArUco du plan, `/vision/etat` comme signe de vie de /vision.
+Sorties : appels de service MAVROS, consignes GUIDED, ordre de la pince (MAV_CMD_DO_GRIPPER) et,
+pour l'ArUco de posé, relais des mesures en LANDING_TARGET vers le precision landing d'ArduPilot.
+Ce relais n'est ouvert que pendant PRECISION_LANDING : hors de cet état, tout LAND (pilote,
+opérateur, repli) reste sur place.
 
 Démarrage : `ros2 service call /mission/demarrer std_srvs/srv/Trigger` (ou paramètre
-`demarrage_auto`). Refusé tant que MAVROS n'est pas connecté à la Pixhawk. Atterrissage sur
-place demandé par l'opérateur : `/mission/atterrir`. Avant le décollage, il annule la mission
+`demarrage_auto`). Refusé tant que MAVROS n'est pas connecté à la Pixhawk ou, si la mission vise
+un ArUco, tant que /vision ne tourne pas (elle n'arme pas non plus). Atterrissage sur place
+demandé par l'opérateur : `/mission/atterrir`. Avant le décollage, il annule la mission
 (désarmement si l'armement a pris) ; il répond `success: false` si la mission est finie ou si
 un posé ou une annulation est déjà en cours. Réinitialisation entre deux tentatives :
 `/mission/reinitialiser` remet la mission en `ATTENTE` (refusé si la mission tourne, sans liaison
@@ -59,6 +61,9 @@ AGE_MAX_POSE = 0.5
 # Écart maximal entre une capture et la pose qui la date : 2 périodes à 20 Hz. Au-delà, la
 # mesure part sans attitude ni position à la capture, plutôt qu'avec une pose d'un autre instant.
 ECART_MAX_DATATION = 0.1
+# Âge maximal du dernier /vision/etat, publié à chaque image (contrat v5). Au-delà, /vision ne
+# tourne pas.
+AGE_MAX_VISION = 1.0
 
 
 def reglages_depuis_parametres(noeud):
@@ -103,6 +108,8 @@ class NoeudMission(Node):
         self.tension = None
         self.origine_recue = False
         self.t_origine = None                       # premier envoi de l'origine EKF
+        self.t_vision = None                        # réception du dernier /vision/etat
+        self.erreur_vision = ""                     # panne annoncée par /vision, ou vide
         self.mesures = {}
         self.id_suivi = None                        # ArUco relayé en LANDING_TARGET, ou aucun
         self.attitudes = deque(maxlen=100)          # (temps, quaternion) pour dater l'attitude
@@ -125,9 +132,14 @@ class NoeudMission(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(GeoPointStamped, "/mavros/global_position/gp_origin",
                                  self._sur_origine, qos_profile_sensor_data)
-        for ident in sorted({e.ident for e in self.plan if e.ident is not None}):
+        ids = sorted({e.ident for e in self.plan if e.ident is not None})
+        for ident in ids:
             self.create_subscription(PointStamped, f"/vision/cible_{ident}",
                                      lambda msg, i=ident: self._sur_cible(i, msg), 10)
+        # Sans ArUco dans le plan (mission 3), la vision n'est ni écoutée ni exigée.
+        self.vision_requise = bool(ids)
+        if self.vision_requise:
+            self.create_subscription(String, "/vision/etat", self._sur_etat_vision, 10)
 
         self.pub_origine = self.create_publisher(GeoPointStamped,
                                                  "/mavros/global_position/set_gp_origin", 10)
@@ -193,6 +205,22 @@ class NoeudMission(Node):
             self.get_logger().info("Origine EKF confirmée par la Pixhawk")
         self.origine_recue = True
 
+    def _sur_etat_vision(self, msg):
+        self.t_vision = self.maintenant()
+        self.erreur_vision = msg.data if msg.data.startswith("ERREUR") else ""
+
+    def _defaut_vision(self, t):
+        """Raison pour laquelle /vision ne tourne pas (contrat v5). Vide si elle tourne, ou si la
+        mission ne vise aucun ArUco."""
+        if not self.vision_requise:
+            return ""
+        if self.t_vision is None:
+            return "aucun /vision/etat reçu"
+        if self.erreur_vision:
+            return self.erreur_vision
+        age = t - self.t_vision
+        return f"plus de /vision/etat depuis {age:.1f} s" if age > AGE_MAX_VISION else ""
+
     @staticmethod
     def _plus_proche(echantillons, t, ecart_max=ECART_MAX_DATATION):
         """Échantillon le plus proche de t, s'il en est à moins de ecart_max, sinon None."""
@@ -236,12 +264,16 @@ class NoeudMission(Node):
         self.pub_cible_fc.publish(lt)
 
     def _demarrer(self, _req, rep):
+        t = self.maintenant()
         if self.machine.etat != m.ATTENTE:
             rep.success, rep.message = False, f"mission déjà lancée ou finie ({self.machine.etat})"
-        elif not self._connecte(self.maintenant()):
+        elif not self._connecte(t):
             # Sinon la demande resterait mémorisée et la mission partirait seule à la connexion
             # de MAVROS, peut-être bien plus tard.
             rep.success, rep.message = False, "MAVROS non connecté à la Pixhawk, démarrage refusé"
+        elif self._defaut_vision(t):
+            rep.success = False
+            rep.message = f"/vision ne tourne pas ({self._defaut_vision(t)}), démarrage refusé"
         else:
             self.demarrage = True
             rep.success, rep.message = True, "démarrage demandé"
@@ -311,7 +343,7 @@ class NoeudMission(Node):
             mode=e.mode if e else "", position=position, vitesse=vitesse,
             attitude=attitude, hauteur_telemetre=hauteur, tension_element=self.tension,
             origine_recue=self.origine_recue, demarrage=self.demarrage,
-            mesures=dict(self.mesures))
+            defaut_vision=self._defaut_vision(t), mesures=dict(self.mesures))
 
     def _pas(self):
         # Une exception remonterait jusqu'à rclpy.spin et arrêterait /mission, en vol compris.

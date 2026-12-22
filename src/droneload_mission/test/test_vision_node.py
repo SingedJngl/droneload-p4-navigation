@@ -1,5 +1,6 @@
-"""Tests de NoeudVision hors ROS et sans OpenCV : publieurs /vision/cible_<id> créés au
-démarrage, jamais depuis le fil de capture."""
+"""Tests de NoeudVision et de NoeudVisionSimulee hors ROS et sans OpenCV : publieurs
+/vision/cible_<id> créés au démarrage, jamais depuis le fil de capture ; signe de vie sur
+/vision/etat."""
 
 import importlib
 import sys
@@ -75,9 +76,9 @@ class _FauxDetecteur:
         return list(self.detections)
 
 
-def _charger_vision_node(monkeypatch):
-    """Importe vision_node avec des modules factices. monkeypatch les garde jusqu'à la fin du
-    test : le constructeur importe cv_bridge, après l'import du module."""
+def _charger_vision_node(monkeypatch, nom="vision_node"):
+    """Importe vision_node (ou vision_simulee_node) avec des modules factices. monkeypatch les
+    garde jusqu'à la fin du test : le constructeur importe cv_bridge, après l'import du module."""
     def module(nom, **attributs):
         mod = types.ModuleType(nom)
         for cle, valeur in attributs.items():
@@ -94,7 +95,8 @@ def _charger_vision_node(monkeypatch):
     module("rclpy.qos", qos_profile_sensor_data="SENSOR_DATA")
     module("rclpy.time", Time=SimpleNamespace(from_msg=lambda s: s))
     module("geometry_msgs")
-    module("geometry_msgs.msg", PointStamped=type("PointStamped", (_Msg,), {}))
+    module("geometry_msgs.msg", PointStamped=type("PointStamped", (_Msg,), {}),
+           PoseStamped=type("PoseStamped", (_Msg,), {}))
     module("sensor_msgs")
     module("sensor_msgs.msg", CompressedImage=type("CompressedImage", (_Msg,), {}),
            Image=type("Image", (_Msg,), {}), Range=type("Range", (_Msg,), {}))
@@ -106,9 +108,9 @@ def _charger_vision_node(monkeypatch):
            annoter=lambda *_a: None)
     # Import neuf, puis retrait du module factice à la fin du test (sys.modules et attribut du
     # paquet) : un autre test ne doit pas le récupérer.
-    monkeypatch.delitem(sys.modules, "droneload_mission.vision_node", raising=False)
-    monkeypatch.setattr(droneload_mission, "vision_node", None, raising=False)
-    return importlib.import_module("droneload_mission.vision_node")
+    monkeypatch.delitem(sys.modules, f"droneload_mission.{nom}", raising=False)
+    monkeypatch.setattr(droneload_mission, nom, None, raising=False)
+    return importlib.import_module(f"droneload_mission.{nom}")
 
 
 def test_publieurs_crees_au_demarrage_pas_dans_le_fil_de_capture(monkeypatch):
@@ -143,3 +145,29 @@ def test_publieurs_crees_au_demarrage_pas_dans_le_fil_de_capture(monkeypatch):
     msg = noeud.publieurs["/vision/cible_1"].messages[0]
     assert msg.header.frame_id == "base_link" and msg.point.z < 0
     assert isinstance(noeud.position_camera, Vecteur)
+
+
+# ------------------------------------- vision simulée : signe de vie (contrat v5)
+
+def test_vision_simulee_publie_son_etat_meme_sans_pose(monkeypatch):
+    """Sans GPS, la pose n'arrive qu'après /mission/demarrer, qui exige /vision/etat."""
+    module = _charger_vision_node(monkeypatch, "vision_simulee_node")
+    monkeypatch.setattr(_FauxNode, "surcharges", {"cibles": [0.0, 0.5, 0.0], "bruit_m": 0.0})
+    noeud = module.NoeudVisionSimulee()
+    etats = noeud.publieurs["/vision/etat"].messages
+    noeud._publier()
+    assert [e.data for e in etats] == ["aucun ArUco vu"]
+    assert noeud.publieurs["/vision/cible_0"].messages == []
+
+    def pose(z):
+        return SimpleNamespace(
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0)),
+            pose=SimpleNamespace(position=SimpleNamespace(x=0.0, y=0.0, z=z),
+                                 orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0)))
+    noeud._sur_pose(pose(0.0))                         # au sol : l'ArUco est placé, trop près
+    noeud._publier()
+    noeud._sur_pose(pose(1.5))
+    noeud._publier()
+    assert [e.data for e in etats] == ["aucun ArUco vu", "aucun ArUco vu", "ArUco 0 vu"]
+    assert len(noeud.publieurs["/vision/cible_0"].messages) == 1
+    assert len(noeud.publieurs["/vision/cible"].messages) == 1

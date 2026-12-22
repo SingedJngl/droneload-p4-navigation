@@ -3,7 +3,8 @@
 Le SITL sans GPS n'a pas de caméra (sitl/README.md). Ce nœud remplace /vision : il connaît la
 position des ArUco, lit la pose de la Pixhawk simulée et publie ce que la vraie vision
 publierait, avec un bruit gaussien et le champ rectangulaire du Camera Module 3 Wide
-(102° × 67°). Il respecte le contrat, donc /mission ne fait pas la différence.
+(102° × 67°). Il respecte le contrat, donc /mission ne fait pas la différence : `/vision/etat`
+compris, publié à chaque pas, même avant la première pose.
 
 Paramètre `cibles` : liste plate [id, avant, droite, id, avant, droite, ...], en mètres, par
 rapport au point de décollage et au cap du drone au décollage.
@@ -16,6 +17,7 @@ import rclpy
 from geometry_msgs.msg import PointStamped, PoseStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from std_msgs.msg import String
 
 from .geometrie import Vecteur, dans_le_champ, lacet_quaternion, mesure_simulee
 
@@ -44,6 +46,7 @@ class NoeudVisionSimulee(Node):
         self.pubs = {i: self.create_publisher(PointStamped, f"/vision/cible_{i}", 10)
                      for i, _, _ in self.relatives}
         self.pub_proche = self.create_publisher(PointStamped, "/vision/cible", 10)
+        self.pub_texte = self.create_publisher(String, "/vision/etat", 10)
         self.create_timer(1.0 / cadence, self._publier)
 
     def _sur_pose(self, msg):
@@ -62,8 +65,17 @@ class NoeudVisionSimulee(Node):
                                        f"{self.cibles[i].y:.2f})")
 
     def _publier(self):
+        # L'état part à chaque pas : /mission l'exige avant d'armer (contrat v5). Sans GPS, la
+        # première pose n'arrive qu'après /mission/demarrer : ne pas l'attendre.
+        vus = self._publier_cibles()
+        texte = ", ".join(f"ArUco {i} vu" for i in vus) if vus else "aucun ArUco vu"
+        self.pub_texte.publish(String(data=texte))
+
+    def _publier_cibles(self):
+        """Publie les ArUco visibles et rend leurs identifiants."""
+        vus = []
         if self.pose is None or self.cibles is None:
-            return
+            return vus
         pp, q = self.pose.pose.position, self.pose.pose.orientation
         drone = Vecteur(pp.x, pp.y, pp.z)
         attitude = (q.x, q.y, q.z, q.w)
@@ -82,12 +94,14 @@ class NoeudVisionSimulee(Node):
             msg.point.y = v.y + random.gauss(0.0, self.bruit)
             msg.point.z = v.z
             self.pubs[i].publish(msg)
+            vus.append(i)
             r = v - self.position_camera
             score = r.norme_horizontale() / -r.z
             if meilleur is None or score < meilleur[0]:
                 meilleur = (score, msg)
         if meilleur is not None:
             self.pub_proche.publish(meilleur[1])
+        return vus
 
 
 def main():
