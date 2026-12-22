@@ -174,6 +174,9 @@ class Banc:
         elif isinstance(c, m.Armer):
             mv.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0,
                                  1, 0, 0, 0, 0, 0, 0)
+        elif isinstance(c, m.Desarmer):
+            mv.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0,
+                                 0, 0, 0, 0, 0, 0, 0)
         elif isinstance(c, m.Decoller):
             mv.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0,
                                  0, 0, 0, 0, 0, 0, c.hauteur)
@@ -194,6 +197,12 @@ class Banc:
             mv.set_position_target_local_ned_send(
                 0, 1, 1, mavutil.mavlink.MAV_FRAME_LOCAL_NED, masque,
                 0, 0, 0, c.vy, c.vx, -c.vz, 0, 0, 0, 0, 0)
+        elif isinstance(c, m.DescenteAPlat):
+            lacet = math.pi / 2 - c.lacet           # ENU → NED ; type_mask 7 : vitesses ignorées
+            mv.set_attitude_target_send(0, 1, 1, 7, [math.cos(lacet / 2), 0, 0,
+                                                     math.sin(lacet / 2)], 0, 0, 0, 0.0)
+        else:
+            raise TypeError(f"commande non traduite par le banc : {c}")
 
 
 def main(argv=None):

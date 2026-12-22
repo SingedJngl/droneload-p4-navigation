@@ -15,6 +15,9 @@ RNGFND1_PIN 0
 EK3_SRC1_POSXY 0
 EK3_SRC1_VELXY 5
 EK3_SRC1_VELZ 0
+# Vitesse de descente du drone (config/drone/config_auto_ok_largueur_ok.param) : la descente à plat
+# de la garde l'utilise. Défaut du SITL : 1,5 m/s.
+WP_SPD_DN 0.5
 # Precision Landing par LANDING_TARGET (méthode A), mêmes valeurs que config/drone/precland.parm.
 PLND_ENABLED 1
 PLND_TYPE 1

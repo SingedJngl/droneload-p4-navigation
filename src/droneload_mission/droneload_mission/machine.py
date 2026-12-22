@@ -36,6 +36,11 @@ pendant `duree_acquisition`, puis passe en LAND. Le relais est coupé dès la so
 Raison : avec PLND_ENABLED, ArduPilot suit la dernière cible reçue dans tout LAND, y compris
 celui du pilote ou d'un repli.
 
+Garde contre un drone qui s'éloigne de la cible (`glissement_max`, inactive à 0). Elle se
+déclenche si l'ArUco, posé au sol, semble se déplacer, ou si la position ou la vitesse EKF ne
+suit pas la consigne. Le drone descend alors à plat jusqu'au sol, sans position horizontale.
+Raison : LAND garde l'inclinaison en cours, et un EKF qui ne voit pas la dérive ne la freine pas.
+
 ATTERRISSAGE sert aussi de repli (ArUco non trouvé, batterie, durée) : LAND sur place.
 États finaux d'erreur : REPRISE_MANUELLE (le pilote a changé de mode), PERTE_LIAISON, ECHEC.
 Dans ces états, la machine n'envoie plus aucune commande.
@@ -52,7 +57,9 @@ depuis un état final, seulement si la liaison MAVROS est active et le drone dé
 """
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Dict, List, Optional, Tuple
 
 from .geometrie import Vecteur, ecart_horizontal_enu, lacet_quaternion, saturer
@@ -86,6 +93,27 @@ EN_VOL = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, S
           PRECISION_LANDING, DESCENTE, ATTERRISSAGE}
 EN_GUIDED = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE, STATIONNAIRE,
              DESCENTE}
+EN_SUIVI = {APPROCHE, DESCENTE_LARGAGE, DESCENTE}      # la mission se guide sur l'ArUco de l'étape
+
+# Garde, glissement de l'ArUco : distance entre la médiane des premières positions calculées et
+# celle des dernières. La médiane écarte une ou deux images aberrantes.
+NB_PREMIERES, NB_DERNIERES = 8, 5
+# Garde, suivi de la consigne : sur les FENETRE_SUIVI dernières secondes, déplacement vu par l'EKF
+# rapporté au déplacement attendu, jugé à partir de SUIVI_MIN mètres attendus. L'attendu est la
+# consigne retardée de RETARD_SUIVI (premier ordre), la réponse du drone. Traces SITL du 22/12 :
+# le rapport reste au-dessus de 89 % sur 16 vols sains, 63 % en ajoutant 0,3 s de retard. Il
+# passe sous 60 % 1,6 à 2,9 s après une mise à zéro du flux, mais pas toujours en plein mouvement.
+FENETRE_SUIVI = 4.0        # s
+RETARD_SUIVI = 0.9         # s
+SUIVI_MIN = 0.3            # m
+PART_SUIVIE_MIN = 0.6
+# Garde, survitesse : vitesse EKF maximale, en multiple de la plus grande vitesse commandée. Un
+# flux qui s'annule en plein mouvement emballe la vitesse EKF au lieu de la figer (seuil franchi
+# en 3 à 5 s). En vol sain, elle reste sous 1,4 fois la consigne (mêmes traces).
+SURVITESSE = 2.0
+# Descente à plat de la garde : au-delà, si le drone n'est pas au sol, la Pixhawk ignore la
+# consigne d'assiette. On demande alors LAND. De 1,5 m à 0,5 m/s, la descente prend 3 s.
+DUREE_A_PLAT_MAX = 10.0    # s
 
 
 # ----------------------------------------------------------------- étapes
@@ -144,9 +172,9 @@ class Armer:
 
 @dataclass(frozen=True)
 class Desarmer:
-    """MAV_CMD_COMPONENT_ARM_DISARM, param1 = 0, sans forçage. Sert à l'annulation au sol.
-    ArduPilot 4.7.2 refuse ce désarmement si le drone n'est pas posé (land_complete) et
-    l'accepte s'il est déjà désarmé (AP_Arming_Copter.cpp, GCS_Common.cpp)."""
+    """MAV_CMD_COMPONENT_ARM_DISARM, param1 = 0, sans forçage. Sert à l'annulation au sol et à la
+    fin d'une descente à plat. ArduPilot 4.7.2 refuse ce désarmement si le drone n'est pas posé
+    (land_complete) et l'accepte s'il est déjà désarmé (AP_Arming_Copter.cpp, GCS_Common.cpp)."""
 
 
 @dataclass(frozen=True)
@@ -169,6 +197,14 @@ class ConsigneVitesse:
     vx: float
     vy: float
     vz: float
+
+
+@dataclass(frozen=True)
+class DescenteAPlat:
+    """Assiette nulle, cap tenu (rad, ENU), descente à WP_SPD_DN. Mode GUIDED, comme
+    /mavros/setpoint_raw/attitude avec une poussée nulle (« poussée » = vitesse verticale tant
+    que GUID_OPTIONS vaut 0). Aucune position horizontale n'intervient."""
+    lacet: float
 
 
 @dataclass(frozen=True)
@@ -258,6 +294,11 @@ class Reglages:
     # sécurité
     tension_atterrissage: float = 3.5  # V par élément, 0 pour désactiver
     duree_mission_max: float = 240.0   # s après l'armement
+    # m, déplacement apparent maximal de l'ArUco pendant l'approche. Il est posé au sol : au-delà,
+    # la rotation de la caméra, le cap ou la position EKF est faux, et la consigne peut éloigner
+    # le drone (log 74). Active aussi le contrôle du suivi de la consigne par l'EKF. 0 = garde
+    # inactive, en attendant un seuil tiré des valeurs journalisées en vol.
+    glissement_max: float = 0.0
     # s depuis le dernier /mavros/state reçu. MAVROS ne le publie qu'au HEARTBEAT (1 Hz) : 2,5 s
     # tolèrent un HEARTBEAT manqué, pas deux, et restent sous GUID_TIMEOUT (3 s).
     perte_liaison: float = 2.5
@@ -310,6 +351,13 @@ class Machine:
         self.reussie = False
         self.largages = 0
         self.cause_repli = ""
+        self._oublier_glissement()
+        self.deplacements = deque()     # (t, x et y attendus, position EKF)
+        self.vitesse_attendue = (0.0, 0.0)
+        self.part_suivie, self.part_suivie_min = None, math.inf
+        self.vitesse_ekf = self.vitesse_ekf_max = 0.0
+        self.divergence_journalisee = False
+        self.lacet_a_plat = None        # cap de la descente à plat décidée par la garde
 
     # ---------------------------------------------------------- outils
 
@@ -325,6 +373,16 @@ class Machine:
             cmds.append(SuivreCible(self.etape.ident))
         elif self.etat == PRECISION_LANDING:
             cmds.append(SuivreCible(None))
+        if self.etat in EN_SUIVI and etat not in EN_SUIVI and self.glissement is not None:
+            suivi = ("" if self.part_suivie_min == math.inf
+                     else f"position EKF suivie à {100 * self.part_suivie_min:.0f} % au moins, ")
+            cmds.append(Journal(
+                f"ArUco {self.etape.ident} : glissement maximal {self.glissement:.2f} m, {suivi}"
+                f"vitesse EKF {self.vitesse_ekf_max:.2f} m/s au plus, "
+                + (f"seuil {self.r.glissement_max:.2f} m" if self.r.glissement_max > 0
+                   else "garde inactive")))
+        if etat == APPROCHE:
+            self._oublier_glissement()
         self.etat, self.t_etat, self.t_demande = etat, t, -1e9
         self.t_stable_depuis = None
         self.t_ralliement_memoire = None
@@ -417,7 +475,7 @@ class Machine:
                 continue
             if me.t_capture == self.t_derniere_mesure_memo.get(ident):
                 continue
-            suivi = ident == ident_etape and self.etat in (APPROCHE, DESCENTE_LARGAGE, DESCENTE)
+            suivi = ident == ident_etape and self.etat in EN_SUIVI
             if not (suivi or self._confirme(o, ident)):
                 continue
             # Écart à la capture, pas compensé : il s'ajoute à la position du drone à la capture.
@@ -434,6 +492,84 @@ class Machine:
                 continue
             self.memoire[ident] = (px + e[0], py + e[1])
             self.t_derniere_mesure_memo[ident] = me.t_capture
+            if suivi:
+                self._mesurer_glissement(*self.memoire[ident])
+
+    # ----------------------------------------------------------- garde
+
+    def _oublier_glissement(self):
+        self.premieres = []                          # positions ENU de l'ArUco de l'étape
+        self.dernieres = deque(maxlen=NB_DERNIERES)
+        self.glissement = None                       # m, maximum depuis l'entrée en APPROCHE
+
+    def _mesurer_glissement(self, x, y):
+        if len(self.premieres) < NB_PREMIERES:
+            self.premieres.append((x, y))
+            return
+        self.dernieres.append((x, y))
+        if len(self.dernieres) == NB_DERNIERES:
+            x0, y0 = (median(c) for c in zip(*self.premieres))
+            x1, y1 = (median(c) for c in zip(*self.dernieres))
+            self.glissement = max(self.glissement or 0.0, math.hypot(x1 - x0, y1 - y0))
+
+    def _suivre_consigne(self, o, cmds):
+        """Relève la vitesse EKF, et la part du déplacement attendu que l'EKF a vue sur
+        FENETRE_SUIVI s (None s'il est trop court). Seulement sous consigne de vitesse."""
+        self.part_suivie, self.vitesse_ekf = None, 0.0
+        consigne = next((c for c in cmds if isinstance(c, ConsigneVitesse)), None)
+        if consigne is None or o.position is None:
+            self.deplacements.clear()
+            self.vitesse_attendue = (0.0, 0.0)
+            return
+        if o.vitesse is not None:
+            self.vitesse_ekf = o.vitesse.norme_horizontale()
+            self.vitesse_ekf_max = max(self.vitesse_ekf_max, self.vitesse_ekf)
+        t, x, y, _ = self.deplacements[-1] if self.deplacements else (o.t, 0.0, 0.0, None)
+        dt = max(0.0, min(o.t - t, 0.5))             # borné : un saut d'horloge ne compte pas
+        a = min(1.0, dt / RETARD_SUIVI)
+        vx, vy = self.vitesse_attendue
+        vx, vy = vx + (consigne.vx - vx) * a, vy + (consigne.vy - vy) * a
+        self.vitesse_attendue = (vx, vy)
+        self.deplacements.append((o.t, x + vx * dt, y + vy * dt, o.position))
+        while self.deplacements[0][0] < o.t - FENETRE_SUIVI:
+            self.deplacements.popleft()
+        _, x0, y0, p0 = self.deplacements[0]
+        attendu = max(math.hypot(x - x0, y - y0) for _, x, y, _ in self.deplacements)
+        if attendu >= SUIVI_MIN:
+            vu = max(math.hypot(p.x - p0.x, p.y - p0.y) for _, _, _, p in self.deplacements)
+            self.part_suivie = vu / attendu
+            self.part_suivie_min = min(self.part_suivie, self.part_suivie_min)
+
+    def _divergence(self):
+        """Raison de ne plus croire l'EKF ou la caméra. Vide en vol sain."""
+        if self.part_suivie is not None and self.part_suivie < PART_SUIVIE_MIN:
+            return ("la position EKF ne suit que "
+                    f"{100 * self.part_suivie:.0f} % du déplacement demandé")
+        consigne_max = max(self.r.vitesse_recherche, self.r.vitesse_xy_max)
+        if self.vitesse_ekf > SURVITESSE * consigne_max:
+            return (f"vitesse EKF de {self.vitesse_ekf:.2f} m/s pour une consigne de "
+                    f"{consigne_max:.2f} m/s au plus")
+        if (self.r.glissement_max > 0 and self.etat in EN_SUIVI
+                and (self.glissement or 0.0) > self.r.glissement_max):
+            return (f"l'ArUco {self.etape.ident} semble se déplacer de {self.glissement:.2f} m : "
+                    "rotation de la caméra, cap ou position EKF faux")
+        return ""
+
+    def _garder(self, o, cmds):
+        """Descente à plat si le drone s'éloigne sans le savoir.
+
+        La même réaction pour toutes les causes : au déclenchement, on ne sait pas si l'EKF voit
+        encore le mouvement, et LAND s'y fie."""
+        cause = self._divergence()
+        if not cause:
+            return
+        if self.r.glissement_max > 0:
+            if o.attitude is not None:               # sans cap connu : LAND
+                self.lacet_a_plat = lacet_quaternion(o.attitude)
+            self._repli(o.t, cmds, cause)
+        elif not self.divergence_journalisee:
+            self.divergence_journalisee = True
+            cmds.append(Journal(cause + ", garde inactive"))
 
     def forcer_atterrissage(self, t):
         """Demande de l'opérateur (/mission/atterrir). Rend (acceptée, texte, commandes).
@@ -555,10 +691,13 @@ class Machine:
                     self._repli(o.t, cmds, f"batterie à {o.tension_element:.2f} V par élément")
                 elif o.t - self.t_armement > self.r.duree_mission_max:
                     self._repli(o.t, cmds, "durée maximale de mission")
+                else:
+                    self._garder(o, cmds)
             if self.depart is None or self.cap is None or self.sol is None:
                 self._relever_depart(o, au_sol=False)
 
         getattr(self, "_etat_" + self.etat.lower())(o, cmds)
+        self._suivre_consigne(o, cmds)
         return cmds
 
     # ------------------------------------------------------- préparation
@@ -873,7 +1012,14 @@ class Machine:
             self._perdu(o, cmds, ident, f"ArUco {ident} perdu pendant la descente")
 
     def _etat_atterrissage(self, o, cmds):
-        if o.mode != "LAND" and self._relancer(o.t):
+        if (self.lacet_a_plat is not None and o.mode == "GUIDED"
+                and (self._pose(o) or o.t - self.t_etat < DUREE_A_PLAT_MAX)):
+            cmds.append(DescenteAPlat(self.lacet_a_plat))
+            # En GUIDED, ArduPilot ne désarme pas dès qu'il se voit posé, contrairement à LAND.
+            # En vol, il refuse cet ordre.
+            if self._pose(o) and self._relancer(o.t):
+                cmds.append(Desarmer())
+        elif o.mode != "LAND" and self._relancer(o.t):
             cmds.append(ChangerMode("LAND"))
 
     # ----------------------------------------------------------- annulation

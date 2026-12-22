@@ -88,6 +88,34 @@ Le servo est sur **MAIN 5** : `config/drone/largueur.parm` (SERVO5_FUNCTION = 28
 - **Mission de plus de 240 s** ou **ArUco non trouvé** : atterrissage sur place, sans larguer.
 - **Batterie faible** : posé par le failsafe d'ArduPilot (config de référence : `BATT_LOW_VOLT` 14,4 V tenu `BATT_LOW_TIMER` 10 s, `BATT_FS_LOW_ACT` LAND). Le seuil de `/mission` est désactivé : `tension_atterrissage` vaut 0 dans `mission.yaml` (décision du 14/12). Raisons : il ferait doublon, et sans filtrage, un creux de tension en montée suffirait à le déclencher. S'il est remis, `/mission` prend `cell_voltage` seulement s'il donne une tension par élément ; sinon, la tension du pack divisée par `nb_elements_batterie`.
 - **ArUco perdu plus de 3 s** pendant l'approche ou la descente : retour en recherche (position mémorisée).
+- **Drone qui s'éloigne de la cible** : garde écrite le 22/12, **inactive par défaut** (section suivante).
+
+## Garde contre l'éloignement (`glissement_max`, inactive)
+
+Elle vise le vol du log 74 : rotation de la caméra fausse, position EKF figée, et rien n'arrêtait le drone. `glissement_max` l'active (m, 0 = inactive, valeur par défaut). Elle surveille trois choses :
+- **L'ArUco semble se déplacer** de plus de `glissement_max` pendant l'approche ou la descente. Il est posé au sol : la rotation de la caméra, le cap ou la position EKF est faux.
+- **La position EKF suit moins de 60 % du déplacement demandé**, jugé sur 4 s et à partir de 0,3 m : l'EKF ne voit pas le mouvement.
+- **La vitesse EKF dépasse deux fois la plus grande vitesse commandée** : le flux perdu en plein mouvement emballe l'EKF au lieu de le figer.
+
+**Réaction : descente à plat jusqu'au sol**, puis désarmement sans forçage. La mission reste en GUIDED et demande une assiette nulle, à `WP_SPD_DN` (0,5 m/s sur le drone), par `/mavros/setpoint_raw/attitude`. Raison : LAND garde l'inclinaison en cours. Avec un EKF aveugle, il laisse filer le drone, puis ne reconnaît pas le sol et garde les moteurs armés. Si le drone n'est pas au sol en 10 s, la mission passe en LAND.
+
+Essais SITL du 22/12, `glissement_max` à 0,30 m, dans l'espace libre du simulateur. Distance vraie parcourue à partir de la panne (le flux nul s'obtient en vol avec `FLOW_FXSCALER` et `FLOW_FYSCALER` à −1000, la qualité restant bonne) :
+
+| Panne | Sans garde | Avec garde |
+|---|---|---|
+| Rotation fausse de 180° ou 90°, EKF bon | erre jusqu'à 4,2 m, pendant 240 s | posé à moins de 1 m du départ |
+| Flux nul dès le début de l'approche | 369 m | 1,5 à 2,7 m |
+| Flux nul dès le début de la recherche | 180 m | 2,9 m |
+| Flux nul en plein balayage (0,3 m/s), 6 essais | 174 m | 4,1 à 6,6 m |
+| Flux nul pendant la descente de largage | 107 m | 1,8 et 1,9 m |
+
+Limites :
+- **Le pilote reste la première sécurité.** La garde met 2 à 5 s à voir une perte du flux. Le drone parcourt alors 1,5 à 6,6 m : elle limite l'écart, elle ne garantit pas de rester dans la volière. Reprendre la main dès que le drone part.
+- Mission 3 : aucun déplacement n'est demandé, un EKF figé y est donc invisible.
+- L'ArUco doit être fixe. La garde ne convient pas à un ArUco porté par le robot PULL-E en mouvement.
+- Pendant le LAND du posé de précision, ArduPilot pilote seul : la garde ne surveille plus.
+
+Avant de l'activer : à la fin de chaque approche, garde active ou non, `/mission` journalise le glissement maximal, la part suivie minimale et la vitesse EKF maximale. Relever ces valeurs sur quelques vols sains. En SITL, sur 18 vols sains, dont 2 sous ROS 2 : 0,11 m, 90 % et 0,41 m/s au pire, aucun déclenchement. Les seuils sont 0,30 m, 60 % et 0,60 m/s. Le plus serré est le suivi : un drone qui répond 0,3 s plus tard qu'en SITL descend à 63 %. Si le vol réel est proche du SITL, ajouter `glissement_max: 0.30` à la section `mission` de `config/mission.yaml` (**proposé**, non essayé en vol).
 
 ## Sur le Pi 5
 
@@ -176,3 +204,5 @@ cd src/droneload_mission && python3 -m pytest -q test/
 7. `PLND_LAG` : la latence de la vision, lue dans les logs de `/vision` (médiane de détection, toutes les 5 s).
 8. Largueur : `GRIP_GRAB` et `GRIP_RELEASE` mesurés, `GRIP_NEUTRAL` = `GRIP_GRAB`, puis test au sol hélices retirées : `ros2 service call /mavros/cmd/command mavros_msgs/srv/CommandLong "{command: 211, param1: 1, param2: 0}"` doit ouvrir la pince.
 9. Place libre : 2,5 m devant le drone, au moins 1 m sur les côtés, 2 m sous plafond.
+10. `PLND_STRICT` réellement chargé : `ros2 param get /mavros/param PLND_STRICT`. « Parameter not set » : MAVROS n'a pas fini de lire les paramètres, réessayer. La config de référence dit 1, `config/drone/vol_interieur_guided.parm` propose 0. Avec 1, tout LAND sans cible attend 7 s en l'air, et un LAND du pilote peut remonter (section « Surveillances »).
+11. Avant d'activer la garde : `ros2 param get /mavros/param GUID_OPTIONS` doit rendre 0, comme dans la config de référence. Raison : la descente à plat envoie une poussée nulle, lue comme une vitesse de descente. Avec le bit 3 (`ThrustAsThrust`), elle **couperait les gaz en l'air**.

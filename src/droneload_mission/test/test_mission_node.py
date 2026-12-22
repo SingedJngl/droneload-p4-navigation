@@ -1,6 +1,7 @@
 """Tests unitaires de NoeudMission hors ROS (avec bouchons minimaux pour rclpy/mavros_msgs)."""
 
 import importlib
+import math
 import sys
 import types
 from types import SimpleNamespace
@@ -167,6 +168,9 @@ def _charger_mission_node():
     mav_msg = types.ModuleType("mavros_msgs.msg")
     mav_msg.LandingTarget = msg_cls("LandingTarget")
     mav_msg.State = msg_cls("State")
+    mav_msg.AttitudeTarget = msg_cls("AttitudeTarget")
+    for nom, bit in (("IGNORE_ROLL_RATE", 1), ("IGNORE_PITCH_RATE", 2), ("IGNORE_YAW_RATE", 4)):
+        setattr(mav_msg.AttitudeTarget, nom, bit)      # valeurs de AttitudeTarget.msg
     mav_srv = types.ModuleType("mavros_msgs.srv")
     for nom in ["CommandBool", "CommandLong", "CommandTOL", "SetMode", "StreamRate"]:
         setattr(mav_srv, nom, srv_cls(nom))
@@ -507,6 +511,18 @@ def test_desarmer_envoie_commandbool_faux(noeud_module):
 
 
 # ------------------------------------------------------------- mineurs
+
+def test_descente_a_plat_en_consigne_d_assiette(noeud_module):
+    """Assiette nulle au cap donné, vitesses de rotation ignorées, poussée nulle (WP_SPD_DN)."""
+    noeud = noeud_module.NoeudMission()
+    noeud._executer(m.DescenteAPlat(lacet=math.pi / 2))
+    (msg,) = noeud.publieurs["/mavros/setpoint_raw/attitude"].messages
+    q = msg.orientation
+    assert (q.z, q.w) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
+    assert "x" not in vars(q) and "y" not in vars(q)           # laissés à 0 : roulis, tangage nuls
+    assert (msg.type_mask, msg.thrust) == (7, 0.0)
+    assert not noeud.publieurs["/mavros/setpoint_velocity/cmd_vel"].messages
+
 
 def test_etat_mission_transient_local(noeud_module):
     qos = _noeud(noeud_module).publieurs["/mission/etat"].qos

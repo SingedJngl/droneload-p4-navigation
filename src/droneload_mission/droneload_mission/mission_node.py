@@ -35,7 +35,7 @@ from collections import deque
 import rclpy
 from geographic_msgs.msg import GeoPointStamped
 from geometry_msgs.msg import PointStamped, PoseStamped, TwistStamped
-from mavros_msgs.msg import LandingTarget, State
+from mavros_msgs.msg import AttitudeTarget, LandingTarget, State
 from mavros_msgs.srv import CommandBool, CommandLong, CommandTOL, SetMode, StreamRate
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
@@ -145,6 +145,8 @@ class NoeudMission(Node):
                                                  "/mavros/global_position/set_gp_origin", 10)
         self.pub_position = self.create_publisher(PoseStamped, "/mavros/setpoint_position/local", 10)
         self.pub_vitesse = self.create_publisher(TwistStamped, "/mavros/setpoint_velocity/cmd_vel", 10)
+        self.pub_assiette = self.create_publisher(AttitudeTarget,
+                                                  "/mavros/setpoint_raw/attitude", 10)
         self.pub_cible_fc = self.create_publisher(LandingTarget, "/mavros/landing_target/raw", 10)
         # Publié au changement seulement : TRANSIENT_LOCAL rend l'état courant à un abonné
         # arrivé après coup (ros2 topic echo lancé en cours de mission).
@@ -476,6 +478,15 @@ class NoeudMission(Node):
             msg.header.frame_id = "map"
             msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = c.vx, c.vy, c.vz
             self.pub_vitesse.publish(msg)
+        elif isinstance(c, m.DescenteAPlat):
+            msg = AttitudeTarget()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.type_mask = (AttitudeTarget.IGNORE_ROLL_RATE | AttitudeTarget.IGNORE_PITCH_RATE
+                             | AttitudeTarget.IGNORE_YAW_RATE)
+            msg.orientation.z = math.sin(c.lacet / 2)          # ENU, comme ConsignePosition
+            msg.orientation.w = math.cos(c.lacet / 2)
+            msg.thrust = 0.0
+            self.pub_assiette.publish(msg)
 
 
 def main():
