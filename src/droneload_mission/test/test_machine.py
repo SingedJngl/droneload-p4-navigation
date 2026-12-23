@@ -843,7 +843,9 @@ def _jusqu_a(sim, etat):
 @pytest.mark.parametrize("mission, methode", [(1, "A"), (1, "B"), (2, "A"), (3, "A"), (4, "A"),
                                               (4, "B")])
 def test_relais_seulement_en_precision_landing(mission, methode):
-    aruco = {4: {0: (0.1, 0.0)}}.get(mission, {1: (1.3, -0.3), 0: (1.9, 0.4)})
+    # Mission 2 : ArUco en vue dès le décollage. Le test vaut donc avec ou sans recherche.
+    aruco = {2: {1: (0.6, -0.2), 0: (0.2, 0.3)},
+             4: {0: (0.1, 0.0)}}.get(mission, {1: (1.3, -0.3), 0: (1.9, 0.4)})
     sim = SimulateurRelais(reglages(), m.plan_mission(mission, methode), Scenario(aruco=aruco), 0)
     sim.executer()
     assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
@@ -1021,6 +1023,8 @@ def test_garde_muette_en_vol_sain(mission, methode):
     rng = random.Random(3)
     for graine in range(6):
         aruco = dict(enumerate(aruco_aleatoire(rng, 2)))
+        if mission == 2:                 # en vue dès le décollage : vaut avec ou sans recherche
+            aruco = {i: (rng.uniform(0.3, 1.4), rng.uniform(-0.4, 0.4)) for i in (0, 1)}
         if mission == 4:
             aruco = {0: (rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3))}
         sim = _sim_garde(mission, aruco, graine=graine, methode=methode)
