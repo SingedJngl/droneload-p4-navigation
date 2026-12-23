@@ -838,7 +838,7 @@ def test_reinitialiser_refuse_si_arme_ou_deconnecte(final):
 def test_reinitialiser_enchaine_deux_missions_2_completes():
     """Après une mission 2 réussie, réinitialiser remet tout à zéro et permet un second vol."""
     sim = Simulateur(reglages(), m.plan_mission(2),
-                     Scenario(aruco={1: (1.3, -0.3), 0: (1.9, 0.4)}), 0).executer()
+                     Scenario(aruco={0: (0.0, 0.0), 1: (0.30, 0.0)}), 0).executer()
     assert sim.machine.etat == m.TERMINEE and sim.machine.reussie and not sim.arme
     assert sim.machine.largages == 1 and sim.machine.memoire
 
