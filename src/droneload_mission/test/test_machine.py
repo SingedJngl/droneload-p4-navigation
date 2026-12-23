@@ -357,6 +357,37 @@ def test_detection_isolee_ne_detourne_pas_la_recherche():
     assert vit.vx > 0.2
 
 
+@pytest.mark.parametrize("duree_confirmation", [0.5, 0.3])
+def test_detection_isolee_ne_confirme_pas_en_vieillissant(duree_confirmation):
+    """Une unique image restée dans o.mesures jusqu'à perte_cible ne doit pas déclencher APPROCHE."""
+    r = m.Reglages(position_camera=CAMERA, duree_confirmation=duree_confirmation, perte_cible=0.5)
+    machine, att = _machine_en_recherche(r)
+    fausse = m.Mesure(Vecteur(0.4, -0.2, -1.5), t_capture=1.2, attitude=att,
+                      position=Vecteur(0.2, 0.0, 1.5))
+    # /vision ne publie rien quand elle ne voit plus rien : NoeudMission conserve la dernière
+    # mesure reçue. On balaie tous les pas jusqu'au-delà de perte_cible (dont t = 1,70 s pile).
+    for k in range(16):
+        t = round(1.2 + k * 0.05, 4)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=Vecteur(0.2 + 0.01 * k, 0.0, 1.5), attitude=att, hauteur_telemetre=1.5,
+            mesures={0: fausse}))
+        assert machine.etat == m.RECHERCHE, f"fausse confirmation à t={t}"
+        assert 0 not in machine.memoire
+
+    # De vraies captures successives espacées d'au moins duree_confirmation confirment la cible.
+    pos = Vecteur(0.6, 0.0, 1.5)
+    n_pas = int(round(duree_confirmation / 0.05)) + 1
+    for k in range(n_pas):
+        t = round(2.5 + k * 0.05, 4)
+        vraie = m.Mesure(Vecteur(0.3, 0.0, -1.5), t_capture=t, attitude=att, position=pos)
+        machine.pas(m.Observation(
+            t=t, connecte=True, arme=True, mode="GUIDED",
+            position=pos, attitude=att, hauteur_telemetre=1.5, mesures={0: vraie}))
+    assert machine.etat == m.APPROCHE
+
+
+
 def test_memoire_ne_derive_pas_sur_pose_figee():
     """Répéter une même capture avec o.position figée ne doit pas faire reculer memoire[0]."""
     r = reglages()
@@ -412,3 +443,416 @@ def test_memoire_expire_si_position_ekf_figee():
     assert any("absent de sa position mémorisée" in txt for txt in journaux)
     vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
     assert vit.vx > 0.2
+
+
+# ------------------------------------------- outils des tests du lot du 14/12
+
+ATT = (0.0, 0.0, 0.0, 1.0)          # lacet 0 : cap Est en ENU
+P0 = Vecteur(0.0, 0.0, 0.0)
+
+
+def _vol(t, **kw):
+    """Observation d'un drone connecté en GUIDED ; les autres champs en mots-clés."""
+    base = dict(connecte=True, mode="GUIDED")
+    base.update(kw)
+    return m.Observation(t=t, **base)
+
+
+def _machine_en_armement(mission=1, r=None):
+    """Machine passée par ORIGINE et GUIDED, en ARMEMENT, aucun Armer encore envoyé."""
+    r = r or reglages()
+    machine = m.Machine(r, m.plan_mission(mission))
+    machine.pas(m.Observation(t=0.0, connecte=True, demarrage=True))
+    machine.pas(m.Observation(t=0.1, connecte=True, origine_recue=True, position=P0))
+    machine.pas(_vol(0.2, position=P0))
+    if machine.etat == m.SAISIE:
+        machine.pas(_vol(0.2 + r.duree_saisie, position=P0))
+    assert machine.etat == m.ARMEMENT
+    return machine
+
+
+def _types(cmds):
+    return [type(c) for c in cmds]
+
+
+# ------------------------ point 2 : /mission/atterrir avant le décollage
+
+def test_atterrir_avant_armement_annule_sans_rien_envoyer():
+    for etat_vise in (m.ATTENTE, m.ORIGINE, m.GUIDED, m.SAISIE):
+        machine = m.Machine(reglages(), m.plan_mission(2 if etat_vise == m.SAISIE else 1))
+        obs = [m.Observation(t=0.0, connecte=True, demarrage=True),
+               m.Observation(t=0.1, connecte=True, origine_recue=True, position=P0),
+               _vol(0.2, position=P0)]
+        for o in obs:
+            if machine.etat == etat_vise:
+                break
+            machine.pas(o)
+        assert machine.etat == etat_vise
+        acceptee, texte, cmds = machine.forcer_atterrissage(0.3)
+        assert acceptee and machine.etat == m.ANNULEE, (etat_vise, texte)
+        assert machine.etat in m.FINAUX and not machine.reussie
+        # Plus rien n'est envoyé, même drone armé par la suite.
+        apres = machine.pas(_vol(0.4, arme=True, position=P0, attitude=ATT))
+        assert apres == []
+
+
+def test_annulation_en_armement_desarme_si_l_armement_prend_apres():
+    """Armer parti, annulation, puis armed=True n'arrive qu'au HEARTBEAT suivant."""
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    assert m.Armer in _types(machine.pas(_vol(0.3, position=P0, attitude=ATT)))
+    acceptee, _, _ = machine.forcer_atterrissage(0.35)
+    assert acceptee and machine.etat == m.ANNULATION
+    envoyes = []
+    t = 0.4
+    while t < 1.27:                                   # HEARTBEAT pas encore arrivé
+        envoyes += machine.pas(_vol(t, position=P0, attitude=ATT))
+        t += 0.05
+    assert machine.etat == m.ANNULATION               # pas de conclusion hâtive
+    assert not [c for c in envoyes if not isinstance(c, m.Journal)]
+    # L'armement apparaît : désarmement demandé tout de suite, puis toutes les 2 s.
+    desarmements = []
+    t = 1.3
+    while t < 3.0:
+        cmds = machine.pas(_vol(t, arme=True, position=P0, attitude=ATT))
+        desarmements += [t for c in cmds if isinstance(c, m.Desarmer)]
+        envoyes += cmds
+        t += 0.05
+    assert desarmements and desarmements[0] == pytest.approx(1.3)
+    assert all(b - a >= r.periode_demande - 1e-6 for a, b in zip(desarmements, desarmements[1:]))
+    # Désarmé : ANNULEE seulement après attente_annulation sans interruption.
+    t_desarme = t
+    while machine.etat == m.ANNULATION and t < 20.0:
+        envoyes += machine.pas(_vol(t, position=P0, attitude=ATT))
+        t += 0.05
+    assert machine.etat == m.ANNULEE
+    assert t - 0.05 - t_desarme == pytest.approx(r.attente_annulation, abs=0.06)
+    assert not any(isinstance(c, (m.Armer, m.Decoller, m.ChangerMode)) for c in envoyes)
+
+
+def test_annulation_sans_armement_conclut_apres_attente():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.pas(_vol(0.3, position=P0, attitude=ATT))
+    machine.forcer_atterrissage(0.35)
+    cmds, t = [], 0.4
+    while machine.etat == m.ANNULATION and t < 20.0:
+        cmds += machine.pas(_vol(t, position=P0, attitude=ATT))
+        t += 0.05
+    assert machine.etat == m.ANNULEE
+    assert t - 0.05 - 0.4 == pytest.approx(r.attente_annulation, abs=0.06)
+    assert m.Desarmer not in _types(cmds)
+
+
+def test_annulation_trou_de_liaison_ne_conclut_rien():
+    """Un état MAVROS périmé ne compte pas comme « vu désarmé »."""
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.forcer_atterrissage(0.3)
+    t = 0.35
+    while t < 0.35 + r.attente_annulation + 1.0:
+        machine.pas(_vol(t, connecte=False, position=P0))
+        t += 0.05
+    assert machine.etat == m.ANNULATION
+
+
+def test_annulation_pilote_qui_reprend_arme():
+    machine = _machine_en_armement()
+    machine.forcer_atterrissage(0.3)
+    cmds = machine.pas(_vol(0.4, arme=True, mode="LOITER", position=P0))
+    assert machine.etat == m.REPRISE_MANUELLE
+    assert m.Desarmer not in _types(cmds)
+
+
+def test_annulation_desarmement_jamais_confirme():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.forcer_atterrissage(0.3)
+    t = 0.35
+    while machine.etat == m.ANNULATION and t < 60.0:
+        machine.pas(_vol(t, arme=True, position=P0))
+        t += 0.05
+    assert machine.etat == m.ECHEC and "radio" in machine.raison
+    assert t - 0.3 == pytest.approx(r.delai_armement, abs=0.2)
+
+
+def test_atterrir_refuse_si_fini_pose_ou_annulation_en_cours():
+    for etat in (m.TERMINEE, m.ANNULEE, m.ECHEC, m.ATTERRISSAGE, m.PRECISION_LANDING,
+                 m.ANNULATION):
+        machine = m.Machine(reglages(), m.plan_mission(1))
+        machine.etat = etat
+        acceptee, texte, cmds = machine.forcer_atterrissage(5.0)
+        assert not acceptee and machine.etat == etat and cmds == [], (etat, texte)
+
+
+def test_atterrir_en_vol_pose_sur_place():
+    machine, _ = _machine_en_recherche()
+    acceptee, _, _ = machine.forcer_atterrissage(1.1)
+    assert acceptee and machine.etat == m.ATTERRISSAGE
+    assert machine.cause_repli == "demande de l'opérateur"
+
+
+def test_annulation_simulateur_bout_en_bout():
+    """Simulateur : Armer appliqué, annulation, Desarmer au sol, ANNULEE, jamais de décollage."""
+    sim = Simulateur(reglages(), m.plan_mission(1), Scenario(), 0)
+    while sim.machine.etat != m.ARMEMENT:
+        sim.executer(duree=sim.t + 0.05)
+    sim.executer(duree=sim.t + 0.05)                  # Armer envoyé et appliqué
+    assert sim.arme and sim.machine.etat == m.ARMEMENT
+    acceptee, _, cmds = sim.machine.forcer_atterrissage(sim.t)
+    for c in cmds:
+        sim.appliquer(c)
+    assert acceptee
+    sim.executer(duree=30.0)
+    assert sim.machine.etat == m.ANNULEE, textes(sim)
+    assert not sim.arme
+    assert any(isinstance(c, m.Desarmer) for _, c in sim.commandes)
+    assert not any(isinstance(c, m.Decoller) for _, c in sim.commandes)
+    assert sim.pos.z == 0.0
+
+
+# --------------------------------------------- point 3 : balayage borné
+
+@pytest.mark.parametrize("travers", [0.5, 1.0, 2.0, -2.0])
+def test_balayage_borne_a_vitesse_recherche(travers):
+    r = reglages()
+    machine, att = _machine_en_recherche(r)
+    cmds = machine.pas(_vol(1.1, arme=True, position=Vecteur(0.5, travers, 1.5), attitude=att,
+                            hauteur_telemetre=1.5))
+    vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+    assert math.hypot(vit.vx, vit.vy) <= r.vitesse_recherche + 1e-9
+    assert vit.vy * travers < 0          # revient vers la ligne
+    assert vit.vx >= 0.0                 # sans repartir vers le départ
+
+
+# --------------------- point 5 : pose absente à l'armement, depart et cap
+
+def test_pas_d_armement_sans_position_fraiche():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    cmds = []
+    for k in range(10):
+        cmds += machine.pas(_vol(0.3 + 0.1 * k))                     # pose périmée : None
+    assert m.Armer not in _types(cmds)
+    assert m.Armer in _types(machine.pas(_vol(1.4, position=P0, attitude=ATT)))
+
+
+def test_echec_si_jamais_de_position_pour_armer():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    t = 0.3
+    while machine.etat == m.ARMEMENT and t < 60.0:
+        machine.pas(_vol(t))
+        t += 0.1
+    assert machine.etat == m.ECHEC and "position" in machine.raison
+
+
+def test_depart_cap_et_sol_releves_quand_la_pose_revient():
+    """Pose absente au moment où l'armement est vu : pas de TypeError, relevé au retour."""
+    machine = _machine_en_armement()
+    machine.pas(_vol(0.3, position=P0, attitude=ATT))                # Armer
+    machine.pas(_vol(0.5, arme=True))                                # armé, pose périmée
+    assert machine.etat == m.DECOLLAGE
+    assert machine.depart is None and machine.cap is None and machine.sol is None
+    machine.pas(_vol(0.6, arme=True, position=Vecteur(0.02, -0.01, 0.40), attitude=ATT,
+                     hauteur_telemetre=0.40))
+    assert machine.depart == (0.02, -0.01)
+    assert machine.cap == pytest.approx((1.0, 0.0))
+    assert machine.sol == pytest.approx(0.0)
+    machine.pas(_vol(1.5, arme=True, position=Vecteur(0.02, -0.01, 1.5), attitude=ATT,
+                     hauteur_telemetre=1.5))
+    assert machine.etat == m.RECHERCHE
+    cmds = machine.pas(_vol(1.6, arme=True, position=Vecteur(0.03, -0.01, 1.5), attitude=ATT,
+                            hauteur_telemetre=1.5))
+    vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+    assert vit.vx > 0.2
+
+
+def test_recherche_sur_place_sans_cap_puis_balayage():
+    """Position revenue sans attitude : depart relevé, cap inconnu, le drone tient sa place."""
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.pas(_vol(0.3, position=P0, attitude=ATT))
+    machine.pas(_vol(0.5, arme=True))
+    machine.pas(_vol(1.5, arme=True, position=Vecteur(0.0, 0.0, 1.5), hauteur_telemetre=1.5))
+    assert machine.etat == m.RECHERCHE and machine.cap is None
+    t = 1.6
+    while t < 3.0:
+        cmds = machine.pas(_vol(t, arme=True, position=Vecteur(0.0, 0.0, 1.5),
+                                hauteur_telemetre=1.5))
+        vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+        assert (vit.vx, vit.vy) == (0.0, 0.0)
+        t += 0.1
+    cmds = machine.pas(_vol(3.0, arme=True, position=Vecteur(0.0, 0.0, 1.5), attitude=ATT,
+                            hauteur_telemetre=1.5))
+    vit = [c for c in cmds if isinstance(c, m.ConsigneVitesse)][-1]
+    assert vit.vx > 0.2
+
+
+def test_recherche_sans_pose_tient_puis_repli():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.pas(_vol(0.3, position=P0, attitude=ATT))
+    machine.pas(_vol(0.5, arme=True))
+    machine.pas(_vol(1.5, arme=True, hauteur_telemetre=1.5))
+    assert machine.etat == m.RECHERCHE
+    t = 1.6
+    while machine.etat == m.RECHERCHE and t < 120.0:
+        cmds = machine.pas(_vol(t, arme=True, hauteur_telemetre=1.5))
+        for c in cmds:
+            if isinstance(c, m.ConsigneVitesse):
+                assert (c.vx, c.vy) == (0.0, 0.0)
+        t += 0.1
+    assert machine.etat == m.ATTERRISSAGE and "non trouvé" in machine.cause_repli
+
+
+# ------------------------------- point 5 : PERTE_LIAISON sur l'âge réel
+
+def test_perte_liaison_mesuree_depuis_le_dernier_etat_mavros():
+    """Le nœud garde connecte vrai jusqu'à perte_liaison ; la machine mesure depuis l'état."""
+    r = reglages()
+    machine, att = _machine_en_recherche(r)
+    t_etat = 1.0
+    t, t_perte = 1.05, None
+    while t < 1.0 + 2 * r.perte_liaison:
+        o = _vol(t, arme=True, t_etat_mavros=t_etat, position=Vecteur(0.3, 0.0, 1.5),
+                 attitude=att, hauteur_telemetre=1.5)
+        o.connecte = t - t_etat <= r.perte_liaison
+        machine.pas(o)
+        if machine.etat == m.PERTE_LIAISON:
+            t_perte = t
+            break
+        t += 0.05
+    assert t_perte is not None
+    assert r.perte_liaison < t_perte - t_etat <= r.perte_liaison + 0.05 + 1e-6
+    assert t_perte - t_etat < 3.0                     # GUID_TIMEOUT de la config de référence
+
+
+# ------------------------- point 9 : décollage relancé au sol seulement
+
+def test_decollage_relance_au_sol_jamais_en_montee():
+    r = reglages()
+    machine = _machine_en_armement(r=r)
+    machine.pas(_vol(0.3, position=P0, attitude=ATT))
+    cmds = machine.pas(_vol(0.4, arme=True, position=P0, attitude=ATT, hauteur_telemetre=0.18))
+    assert machine.etat == m.DECOLLAGE and _types(cmds).count(m.Decoller) == 1
+    relances = []
+    t = 0.45
+    while t < 4.6:                                     # cmd/takeoff perdu : toujours au sol
+        cmds = machine.pas(_vol(t, arme=True, position=P0, attitude=ATT, hauteur_telemetre=0.18))
+        relances += [t for c in cmds if isinstance(c, m.Decoller)]
+        t += 0.05
+    assert len(relances) >= 1
+    assert all(b - a >= r.periode_demande - 1e-6 for a, b in zip(relances, relances[1:]))
+    montee = []
+    while t < 12.0:                                    # au-dessus de 0,3 m : plus de relance
+        h = min(0.35 + 0.1 * (t - 4.6), 1.2)
+        cmds = machine.pas(_vol(t, arme=True, position=Vecteur(0.0, 0.0, h), attitude=ATT,
+                                hauteur_telemetre=h))
+        montee += [c for c in cmds if isinstance(c, m.Decoller)]
+        t += 0.05
+    assert montee == [] and machine.etat == m.DECOLLAGE
+
+
+# -------------------------------- point 10 : sol aligné sur le télémètre
+
+def test_sol_aligne_sur_le_telemetre_a_l_armement():
+    machine = _machine_en_armement()
+    machine.pas(_vol(0.3, position=Vecteur(0.0, 0.0, 0.30), attitude=ATT))
+    machine.pas(_vol(0.4, arme=True, position=Vecteur(0.0, 0.0, 0.30), attitude=ATT,
+                     hauteur_telemetre=0.18))
+    assert machine.sol == pytest.approx(0.12)
+    # Sans télémètre, la hauteur de secours vaut ce qu'il lirait, garde au sol comprise.
+    assert machine.hauteur(m.Observation(t=1.0, position=Vecteur(0.0, 0.0, 1.62))) == \
+        pytest.approx(1.5)
+
+
+# --------------------- point 11 : écart compensé du déplacement depuis la capture
+
+def test_ecart_compense_le_deplacement_depuis_la_capture():
+    machine, att = _machine_en_recherche()
+    me = m.Mesure(Vecteur(0.5, 0.0, -1.5), t_capture=2.0, attitude=att,
+                  position=Vecteur(1.0, 0.0, 1.5))
+    o = _vol(2.3, arme=True, position=Vecteur(1.2, 0.1, 1.5), attitude=att, mesures={0: me})
+    ex, ey = machine._ecart_capture(o, 0)
+    assert (ex, ey) == pytest.approx((0.5, 0.0))
+    assert machine.ecart(o, 0) == pytest.approx((0.3, -0.1))
+    # Sans position à la capture, ou sans position fraîche : pas de compensation.
+    sans = m.Mesure(Vecteur(0.5, 0.0, -1.5), t_capture=2.0, attitude=att)
+    o2 = _vol(2.3, arme=True, position=Vecteur(1.2, 0.1, 1.5), attitude=att, mesures={0: sans})
+    assert machine.ecart(o2, 0) == pytest.approx((0.5, 0.0))
+    o3 = _vol(2.3, arme=True, attitude=att, mesures={0: me})
+    assert machine.ecart(o3, 0) == pytest.approx((0.5, 0.0))
+
+
+# ------------------ mineur : exemption de _memoriser limitée à l'étape
+
+def test_memoire_ignore_un_autre_aruco_isole_pendant_l_approche():
+    machine = m.Machine(reglages(), m.plan_mission(2))            # étape 1 : Larguer(1)
+    machine.t_armement, machine.sol = 0.0, 0.0
+    machine.depart, machine.cap = (0.0, 0.0), (1.0, 0.0)
+    machine._passer(m.APPROCHE, 2.0, [])
+    pos = Vecteur(0.8, 0.0, 1.5)
+
+    def vu(ident, t):
+        me = m.Mesure(Vecteur(0.3, 0.2, -1.5), t_capture=t, attitude=ATT, position=pos)
+        return _vol(t, arme=True, t_etat_mavros=t, position=pos, vitesse=Vecteur(0, 0, 0),
+                    attitude=ATT, hauteur_telemetre=1.5, mesures={ident: me})
+
+    machine.pas(vu(0, 2.05))                       # ArUco 0 isolé : pas l'ArUco de l'étape
+    assert 0 not in machine.memoire
+    machine.pas(vu(1, 2.10))                       # ArUco 1 suivi : retenu tout de suite
+    assert 1 in machine.memoire
+
+
+# ------------------------ point 1 : seuil batterie de /mission désactivable
+
+def test_tension_atterrissage_nulle_laisse_la_batterie_a_ardupilot():
+    r = m.Reglages(position_camera=CAMERA, tension_atterrissage=0.0)
+    sim = Simulateur(r, m.plan_mission(1), Scenario(batterie_faible_a=6.0), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+
+
+# ------------------------------------ service /mission/reinitialiser
+
+@pytest.mark.parametrize("etat", [
+    m.ATTENTE, m.ORIGINE, m.GUIDED, m.SAISIE, m.ARMEMENT, m.DECOLLAGE,
+    m.RECHERCHE, m.APPROCHE, m.ATTERRISSAGE, m.PRECISION_LANDING, m.ANNULATION,
+])
+def test_reinitialiser_refuse_hors_etats_finaux(etat):
+    machine = m.Machine(reglages(), m.plan_mission(1))
+    machine.etat = etat
+    ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=True, arme=False))
+    assert not ok and machine.etat == etat and cmds == []
+
+
+@pytest.mark.parametrize("final", sorted(m.FINAUX))
+def test_reinitialiser_refuse_si_arme_ou_deconnecte(final):
+    for connecte, arme in ((False, False), (True, True), (False, True)):
+        machine = m.Machine(reglages(), m.plan_mission(1))
+        machine.etat = final
+        ok, _, cmds = machine.reinitialiser(m.Observation(t=5.0, connecte=connecte, arme=arme))
+        assert not ok and machine.etat == final and cmds == []
+
+
+def test_reinitialiser_enchaine_deux_missions_2_completes():
+    """Après une mission 2 réussie, réinitialiser remet tout à zéro et permet un second vol."""
+    sim = Simulateur(reglages(), m.plan_mission(2),
+                     Scenario(aruco={1: (1.3, -0.3), 0: (1.9, 0.4)}), 0).executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie and not sim.arme
+    assert sim.machine.largages == 1 and sim.machine.memoire
+
+    ok, _, cmds = sim.machine.reinitialiser(sim.observation())
+    for c in cmds:
+        sim.appliquer(c)
+    assert ok and sim.machine.etat == m.ATTENTE
+    assert sim.machine.i_etape == 0 and sim.machine.largages == 0
+    assert not sim.machine.reussie and sim.machine.raison == ""
+    assert sim.machine.memoire == {} and sim.id_suivi is None
+
+    # Second vol depuis la position d'atterrissage (sur l'ArUco 0) : retrouve 1 puis revient sur 0.
+    sim.executer(duree=sim.t + 300.0)
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    assert sim.machine.largages == 1 and len(sim.largages) == 2
+    assert sim.erreur(0) <= 0.20
+

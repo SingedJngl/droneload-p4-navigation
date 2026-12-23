@@ -70,7 +70,7 @@ Gazebo Harmonic, le plugin `ardupilot_gazebo` compilé dans `~/ardupilot_gazebo`
 Cinq terminaux.
 
 ```bash
-# 1. Gazebo. Options : --sans-ihm, --hauteur-fenetre 1.2
+# 1. Gazebo. Options : --sans-ihm, --hauteur-fenetre 1.2, --cote-verso droite
 sitl/lancer_gazebo.sh
 
 # 2. ArduPilot SITL relié à Gazebo

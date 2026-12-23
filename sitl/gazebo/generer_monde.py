@@ -186,8 +186,14 @@ def plaque_aruco_verticale(nom, x, y, z, vers_x_positif, cote_plaque, texture):
                        (cote_plaque, cote_plaque), texture)
 
 
-def modele_fenetre(cfg, hauteur_centre, plaque, textures):
+def modele_fenetre(cfg, hauteur_centre, plaque, textures, cote_verso=None):
     f = cfg["fenetre"]
+    if cote_verso is None:
+        cote_verso = f.get("cote_verso", "gauche")
+    if cote_verso not in ("gauche", "droite"):
+        raise ValueError(
+            f"cote_verso doit valoir 'gauche' ou 'droite' (reçu : {cote_verso!r} ; "
+            "le règlement §7.4.2 interdit le centre)")
     s, o = f["section_cadre"], f["ouverture"]
     demi = o / 2 + s / 2
     haut = hauteur_centre + o / 2 + s
@@ -203,16 +209,16 @@ def modele_fenetre(cfg, hauteur_centre, plaque, textures):
         elements.append(collision_boite(nom, pose, taille))
 
     # Le règlement place les ArUco aux coins, hors des diagonales (recto), et
-    # alignés verticalement hors du centre (verso). Décalages lus sur les
-    # figures de la page 12 : plaque au-dessus ou au-dessous de l'ouverture,
-    # son bord latéral aligné sur le bord de l'ouverture.
+    # alignés verticalement hors du centre, à gauche ou à droite (verso, p. 14).
+    # Plaque au-dessus ou au-dessous de l'ouverture, bord latéral aligné sur le bord de l'ouverture.
     dy = o / 2 - plaque / 2
     dz = o / 2 + plaque / 2
     face = s / 2 + 0.003
     # Vu du poste de pilotage (regard vers -x), la droite est vers +y.
     recto = {4: (dy, -dz), 5: (dy, dz), 6: (-dy, dz), 7: (-dy, -dz)}
-    # Vu de la zone C (regard vers +x), la gauche est vers +y.
-    verso = {8: (dy, -dz), 9: (dy, dz)}
+    # Vu de la zone C (regard vers +x), la gauche est vers +y et la droite vers -y.
+    y_verso = dy if cote_verso == "gauche" else -dy
+    verso = {8: (y_verso, -dz), 9: (y_verso, dz)}
     for ident, (y, z) in recto.items():
         fond = f"{face - 0.002} {y} {hauteur_centre + z} 0 0 0"
         elements.append(visuel_boite(f"fond_{ident}", fond, (0.002, plaque, plaque), BLANC))
@@ -384,7 +390,7 @@ def verifier_degagement(cfg, axe):
     return erreurs
 
 
-def generer(cfg, sortie, hauteur_fenetre):
+def generer(cfg, sortie, hauteur_fenetre, cote_verso=None):
     textures_dir = sortie / "textures"
     textures_dir.mkdir(parents=True, exist_ok=True)
 
@@ -491,7 +497,7 @@ def generer(cfg, sortie, hauteur_fenetre):
     </model>
 
     {m.sdf()}
-    {modele_fenetre(cfg, hauteur_fenetre, plaque, textures)}
+    {modele_fenetre(cfg, hauteur_fenetre, plaque, textures, cote_verso)}
     {obstacles}
     {modele_blocage(r["blocage_visuel"])}
     {modele_robot(r, plaque, textures[r["aruco_id"]])}
@@ -510,13 +516,15 @@ def main():
     parser.add_argument("--sortie", type=pathlib.Path, default=ICI / "genere")
     parser.add_argument("--hauteur-fenetre", type=float, default=None,
                         help="hauteur du centre de la fenêtre en mètres (défaut : terrain.yaml)")
+    parser.add_argument("--cote-verso", choices=("gauche", "droite"), default=None,
+                        help="bord des ArUco verso 8 et 9 vu de C vers A (défaut : terrain.yaml)")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     hauteur = args.hauteur_fenetre
     if hauteur is None:
         hauteur = cfg["fenetre"]["hauteur_centre"]
-    chemin = generer(cfg, args.sortie.resolve(), hauteur)
+    chemin = generer(cfg, args.sortie.resolve(), hauteur, args.cote_verso)
     print(chemin)
 
 

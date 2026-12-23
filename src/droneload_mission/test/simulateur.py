@@ -92,6 +92,9 @@ class Simulateur:
         elif isinstance(c, m.Armer):
             if self.mode == "GUIDED":
                 self.arme = True
+        elif isinstance(c, m.Desarmer):
+            if self.pos.z <= 0.05:           # refusé hors du sol, comme ArduPilot (land_complete)
+                self.arme = False
         elif isinstance(c, m.Decoller):
             self.consigne_pos = Vecteur(self.pos.x, self.pos.y, c.hauteur)
             self.consigne_vit = None
@@ -159,7 +162,10 @@ class Simulateur:
             if self.s.mode_pilote_a is not None and self.t >= self.s.mode_pilote_a and self.arme:
                 self.mode = "LOITER"
             for i, v in self.vues().items():
-                self.mesures.append((self.t + self.s.latence, i, m.Mesure(v, self.t, self.attitude())))
+                # Attitude et position à la capture, comme mission_node (_attitude_a, _position_a).
+                position = self.pos if self.origine else None
+                self.mesures.append((self.t + self.s.latence, i,
+                                     m.Mesure(v, self.t, self.attitude(), position)))
             self.mesures = self.mesures[-40:]
             for c in self.machine.pas(self.observation()):
                 self.appliquer(c)

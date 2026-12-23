@@ -68,7 +68,10 @@
     # Posé, méthode B
     hauteur_finale: 0.40              # [P]
     # Sécurité
-    tension_atterrissage: 3.5         # [P] architecture §3, V par élément
+    # [D] Tom, 14/12 : 0 désactive le seuil de /mission. Le failsafe batterie d'ArduPilot fait déjà
+    # le posé (config de référence : BATT_LOW_VOLT 14,4 V, BATT_LOW_TIMER 10 s, BATT_FS_LOW_ACT LAND).
+    # Un seuil ici, sans filtrage, ferait doublon. L'architecture §3 proposait 3,5 V par élément.
+    tension_atterrissage: 0.0
     duree_mission_max: 240.0          # [P]
     # Missions 3 et 4
     duree_stationnaire: 5.0           # [P] s de stationnaire (3) ou de centrage tenu sur l'ArUco 0 (4)
