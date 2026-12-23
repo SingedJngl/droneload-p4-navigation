@@ -27,7 +27,7 @@ Pôle P4 de l'équipe ECE Paris au concours DroneLoad 2027 (Planète Sciences, C
 ## État au 09/12/2026
 
 - Objectif du rendu PPE : centrage sur l'ArUco 0 et posé, en autonome.
-- Deux missions de démonstration (09/12) : 1, posé sur l'ArUco 0 ; 2, largage sur l'ArUco 1 à 1,0 m puis posé sur l'ArUco 0. Décollage à 1,5 m, ArUco entre 1 et 2 m devant le nez.
+- Deux missions de démonstration (09/12) : 1, posé sur l'ArUco 0 ; 2, largage sur l'ArUco 1 à 1,0 m puis posé sur l'ArUco 0. Décollage à 1,5 m. Placement : mission 1, ArUco 0 entre 1 et 2 m devant le nez ; mission 2, depuis le 15/12, drone posé sur l'ArUco 0 et ArUco 1 collé à côté, sans recherche.
 - Paquet `src/droneload_mission` : `/vision`, `/mission`, vision simulée, launch files. Logique testée hors ROS et en SITL sans GPS par `sitl/banc_sitl.py`. **Nœuds ROS jamais lancés.**
 - Servo du largueur sur MAIN 5 (SERVO5), décidé le 09/12 : `config/drone/largueur.parm`, PWM à mesurer.
 - `config/sitl_sans_gps.parm` existe. `config/drone/precland.parm` est proposé.

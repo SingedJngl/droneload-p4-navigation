@@ -8,8 +8,10 @@ Une mission est un plan : une suite d'étapes, chacune visant un ArUco.
 
 - Mission 1 : `[Poser(0)]`. Décollage à 1,5 m, recherche de l'ArUco 0 devant le nez, approche,
   puis precision landing.
-- Mission 2 : `[Larguer(1), Poser(0)]`. Recherche de l'ArUco 1, approche, descente à 1,0 m,
-  largage, remontée à 1,5 m, puis recherche de l'ArUco 0 et precision landing.
+- Mission 2 : `[Larguer(1, chercher=False), Poser(0, chercher=False)]`. Le drone décolle posé sur
+  l'ArUco 0, avec l'ArUco 1 collé à côté : approche et largage sur l'ArUco 1 à 1,0 m, remontée
+  à 1,5 m, puis approche sur l'ArUco 0 et precision landing. Aucune recherche : si un ArUco n'est
+  pas vu ou est perdu, LAND sur place.
 - Mission 3 : `[PoserSurPlace()]`. Décollage à la hauteur de vol, stationnaire au-dessus du point
   de décollage pendant `duree_stationnaire`, puis LAND. Ni vision ni ArUco.
 - Mission 4 : `[Poser(0, chercher=False)]`. Le drone décolle posé sur l'ArUco 0. Centrage sur
@@ -21,7 +23,7 @@ Les missions 3 et 4 découpent la mission 1 en essais plus simples (demande de T
 Séquence :
 
     ATTENTE → ORIGINE → GUIDED → (SAISIE si largage) → ARMEMENT → DECOLLAGE
-    puis pour chaque étape : RECHERCHE → APPROCHE →   (mission 4 : APPROCHE directement)
+    puis pour chaque étape : RECHERCHE → APPROCHE →   (sans recherche : APPROCHE directement)
         Larguer : DESCENTE_LARGAGE → LARGAGE → REMONTEE
         Poser A : PRECISION_LANDING → TERMINEE
         Poser B : DESCENTE → ATTERRISSAGE → TERMINEE
@@ -89,11 +91,13 @@ EN_GUIDED = {DECOLLAGE, RECHERCHE, APPROCHE, DESCENTE_LARGAGE, LARGAGE, REMONTEE
 class Poser:
     """Se poser sur l'ArUco `ident`. A : precision landing d'ArduPilot. B : descente en GUIDED.
 
-    `chercher` faux : l'ArUco doit être sous le drone dès le décollage (mission 4). Pas de
-    recherche ; s'il n'est pas vu ou s'il est perdu, LAND sur place."""
+    `chercher` faux : l'ArUco doit être sous le drone (missions 2 et 4). Pas de recherche ; s'il
+    n'est pas vu ou s'il est perdu, LAND sur place.
+    `tenir_centrage` vrai : tient le centrage pendant `duree_stationnaire` avant de poser (mission 4)."""
     ident: int
     methode: str = "A"
     chercher: bool = True
+    tenir_centrage: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,19 +108,23 @@ class PoserSurPlace:
 
 @dataclass(frozen=True)
 class Larguer:
-    """Larguer la charge sur l'ArUco `ident`, puis remonter à la hauteur de vol."""
+    """Larguer la charge sur l'ArUco `ident`, puis remonter à la hauteur de vol.
+
+    `chercher` faux : l'ArUco doit être sous le drone (mission 2). Pas de recherche ; s'il n'est
+    pas vu ou s'il est perdu, LAND sur place sans larguer."""
     ident: int
+    chercher: bool = True
 
 
 def plan_mission(numero: int, methode_pose: str = "A") -> list:
     if numero == 1:
         return [Poser(0, methode_pose)]
     if numero == 2:
-        return [Larguer(1), Poser(0, methode_pose)]
+        return [Larguer(1, chercher=False), Poser(0, methode_pose, chercher=False)]
     if numero == 3:
         return [PoserSurPlace()]
     if numero == 4:
-        return [Poser(0, methode_pose, chercher=False)]
+        return [Poser(0, methode_pose, chercher=False, tenir_centrage=True)]
     raise ValueError("mission doit valoir 1, 2, 3 ou 4")
 
 
@@ -633,9 +641,10 @@ class Machine:
         poser_a = isinstance(e, Poser) and e.methode == "A"
         cmds.append(SuivreCible(ident if poser_a else None))
         self.sens_balayage = 1
-        if isinstance(e, Poser) and not e.chercher:
+        if not e.chercher:
+            action = "largage" if isinstance(e, Larguer) else "posé"
             self._passer(APPROCHE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
-                         f"centrage puis posé sur l'ArUco {ident}, sans recherche")
+                         f"centrage puis {action} sur l'ArUco {ident}, sans recherche")
             return
         self._passer(RECHERCHE, o.t, cmds, f"étape {self.i_etape + 1}/{len(self.plan)} : "
                      f"{'largage sur' if isinstance(e, Larguer) else 'posé sur'} l'ArUco {ident}")
@@ -731,7 +740,7 @@ class Machine:
 
     def _sans_recherche(self):
         e = self.etape
-        return isinstance(e, Poser) and not e.chercher
+        return isinstance(e, (Poser, Larguer)) and not e.chercher
 
     def _perdu(self, o, cmds, ident, texte):
         """Cible perdue : retour en RECHERCHE, ou LAND sur place si l'étape ne cherche pas."""
@@ -757,7 +766,8 @@ class Machine:
                             f"ArUco {e.ident} {'perdu' if vu else 'non vu après le décollage'}")
             return
         # Mission 4 : on tient le centrage plus longtemps, c'est la phase « se stabiliser ».
-        duree = self.r.duree_stationnaire if sans_recherche else self.r.duree_approche
+        duree = (self.r.duree_stationnaire if isinstance(e, Poser) and e.tenir_centrage
+                 else self.r.duree_approche)
         if self._stable(o, d < self.r.seuil_approche and self._vitesse_h(o) < 0.2, duree):
             if isinstance(e, Larguer):
                 self._passer(DESCENTE_LARGAGE, o.t, cmds, f"au-dessus de l'ArUco {e.ident}")

@@ -2,7 +2,7 @@
 
 ArUco simulés (avant, droite, en m depuis le décollage) :
 - mission 1 : ArUco 0 à 1,5 m devant ;
-- mission 2 : ArUco 1 à 1,2 m devant et 0,3 m à gauche, ArUco 0 à 1,8 m devant et 0,4 m à droite ;
+- mission 2 : ArUco 0 au point de décollage (sous le drone), ArUco 1 collé à 0,30 m devant (sans recherche) ;
 - mission 3 : ArUco 0 à 1,5 m devant, ignoré par la mission (pas de vision) ;
 - mission 4 : ArUco 0 au point de décollage, sous le drone.
 Autre placement : argument `cibles:="[1, 1.0, 0.0, 0, 2.0, 0.5]"`.
@@ -25,7 +25,7 @@ from launch_ros.actions import Node
 from droneload_mission.parametres import charger_parametres
 
 
-CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 1.2, -0.3, 0.0, 1.8, 0.4], "3": [0.0, 1.5, 0.0],
+CIBLES = {"1": [0.0, 1.5, 0.0], "2": [1.0, 0.30, 0.0, 0.0, 0.0, 0.0], "3": [0.0, 1.5, 0.0],
           "4": [0.0, 0.0, 0.0]}
 # Pose de la caméra Gazebo : sitl/gazebo/terrain.yaml (drone.camera.position), pas le drone réel.
 POSITION_CAMERA_GAZEBO = [0.10, 0.0, -0.07]

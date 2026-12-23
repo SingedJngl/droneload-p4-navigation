@@ -2,7 +2,8 @@
 
 Paramètre `mission` :
 - 1 : décollage à 1,5 m, recherche de l'ArUco 0 devant le nez, precision landing dessus ;
-- 2 : largage sur l'ArUco 1 à 1,0 m, remontée, puis precision landing sur l'ArUco 0 ;
+- 2 : décollage posé sur l'ArUco 0 avec l'ArUco 1 collé à côté, largage sur l'ArUco 1 à 1,0 m,
+  remontée, puis precision landing sur l'ArUco 0 (sans recherche) ;
 - 3 : décollage à la hauteur de vol, stationnaire au-dessus du point de décollage, LAND sur place
   (sans vision) ;
 - 4 : décollage posé sur l'ArUco 0, centrage dessus à la hauteur de vol, puis posé dessus (sans

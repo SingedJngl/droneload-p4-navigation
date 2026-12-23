@@ -48,7 +48,7 @@ def generate_launch_description():
                               description="UART du Pi relié à TELEM2 (débit à aligner sur SERIAL2_BAUD)"),
         DeclareLaunchArgument("gcs_url", default_value="",
                               description="relais vers Mission Planner, ex. udp://@IP_DU_PC:14550"),
-        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé, 3 décollage et posé sur place, "
+        DeclareLaunchArgument("mission", default_value="1", description="1 posé, 2 largage puis posé (ArUco 0 et 1 collés, sans recherche), 3 décollage et posé sur place, "
                                           "4 décollage et posé sur l'ArUco 0 sans recherche"),
         DeclareLaunchArgument("methode_pose", default_value="A"),
         DeclareLaunchArgument("source", default_value="picamera2"),

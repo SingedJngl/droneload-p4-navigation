@@ -1,15 +1,15 @@
 # droneload_mission
 
-Quatre missions de démonstration, sans pilote, ArUco du dictionnaire `DICT_4X4_50` posés au sol entre 1 et 2 m devant le nez du drone.
+Quatre missions de démonstration, sans pilote, avec des ArUco du dictionnaire `DICT_4X4_50` posés au sol. Le placement du drone dépend de la mission.
 
 | Mission | Déroulé |
 |---|---|
-| 1 | Décollage à 1,5 m, recherche de l'ArUco 0, approche, precision landing dessus |
-| 2 | Décollage à 1,5 m, recherche de l'ArUco 1, descente à 1,0 m, largage, remontée à 1,5 m, puis recherche de l'ArUco 0 et precision landing dessus |
+| 1 | ArUco 0 entre 1 et 2 m devant le nez. Décollage à 1,5 m, recherche de l'ArUco 0, approche, precision landing dessus |
+| 2 | Drone posé sur l'ArUco 0, ArUco 1 collé à côté. Décollage à 1,5 m, largage sur l'ArUco 1 à 1,0 m, remontée à 1,5 m, puis precision landing sur l'ArUco 0. Sans recherche |
 | 3 | Décollage à 1,5 m, stationnaire de 5 s au-dessus du point de décollage, LAND sur place. Sans vision ni ArUco |
 | 4 | Drone posé sur l'ArUco 0. Décollage à 1,5 m, centrage sur l'ArUco 0 tenu 5 s, puis posé dessus. Sans recherche |
 
-On choisit la mission au lancement : `mission:=1`, `2`, `3` ou `4`. Les numéros 1 et 2 gardent leur sens d'avant.
+On choisit la mission au lancement : `mission:=1`, `2`, `3` ou `4`. **La mission 2 a changé le 15/12 : le drone part posé sur l'ArUco 0**, il ne cherche plus les ArUco devant lui.
 
 ## Missions 3 et 4 : essais découpés (proposé le 11/12, non essayé en vol)
 
@@ -53,13 +53,18 @@ Le banc SITL fait tourner la même machine à états que le nœud `/mission`, co
 
 ## Comment le drone trouve les ArUco
 
-À 1,5 m, la caméra voit environ ±1,8 m sur les côtés mais seulement ±1,0 m devant et derrière. Un ArUco à 2 m devant n'est donc pas vu au décollage.
+À 1,5 m, la caméra voit environ ±1,8 m devant et derrière, mais ±1,0 m sur les côtés (valeurs calculées). Raison : l'image est tournée de 90° (`rotation_image_deg`), sa largeur suit donc l'axe avant-arrière du drone. Un ArUco à 2 m devant est en limite de champ et peut ne pas être vu au décollage.
 
-- **Recherche.** Le drone avance à 0,3 m/s sur la ligne de son cap de décollage, jusqu'à 2,5 m. S'il n'a rien vu, il revient au point de décollage et s'y pose.
-- **Mémoire.** Chaque ArUco vu est mémorisé en position locale. En mission 2, l'ArUco 0 est souvent vu pendant l'approche de l'ArUco 1 : après le largage, le drone y va directement.
+- **Recherche, mission 1 seulement.** Le drone avance à 0,3 m/s sur la ligne de son cap de décollage, jusqu'à 2,5 m. S'il n'a rien vu, il revient au point de décollage et s'y pose.
+- **Sans recherche, missions 2 et 4.** L'ArUco doit être en vue dès le décollage. S'il n'est pas vu pendant 3 s, ou si le centrage ne tient pas en `delai_centrage` (30 s) : LAND sur place, sans larguer. Raison : sans recherche, le drone ne doit pas partir en translation.
+- **Mémoire.** Chaque ArUco vu est mémorisé en position locale. Cette position ne sert qu'à la recherche, donc en mission 1 : si le drone perd l'ArUco, il y retourne.
 - **Approche.** Centrage en GUIDED par consignes de vitesse, à 1,5 m, jusqu'à moins de 20 cm.
 
-Conséquence pratique : **poser le drone le nez vers les ArUco**.
+**Placement du drone avant le départ :**
+- mission 1 : nez vers l'ArUco 0, entre 1 et 2 m ;
+- mission 2 : posé sur l'ArUco 0, ArUco 1 collé à côté (testé en SITL avec 0,30 m entre les centres) ;
+- mission 3 : pas d'ArUco ;
+- mission 4 : posé sur l'ArUco 0.
 
 ## Largage (mission 2)
 
@@ -83,7 +88,7 @@ Le servo est sur **MAIN 5** : `config/drone/largueur.parm` (SERVO5_FUNCTION = 28
 - **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien. C'est la reprise par l'inter de mode.
 - **Dernier `/mavros/state` reçu il y a plus de 2,5 s** (ou Pixhawk déconnectée selon MAVROS) : `PERTE_LIAISON`, la mission n'envoie plus rien. Le seuil part de l'âge réel de l'état. Raisons : MAVROS ne publie cet état qu'au HEARTBEAT, à 1 Hz, et 2,5 s tolèrent un HEARTBEAT manqué ; la mission abandonne avant qu'ArduPilot n'arrête la dernière consigne de vitesse (`GUID_TIMEOUT`, 3 s). Le pilote reprend.
 - **Désarmé en vol** : `ECHEC`.
-- **Mission de plus de 240 s** ou **ArUco non trouvé** : atterrissage sur place, sans larguer.
+- **Mission de plus de 240 s**, **ArUco non trouvé**, ou **ArUco perdu plus de 3 s en mission 2 ou 4** (sans recherche) : atterrissage sur place, sans larguer.
 - **Batterie faible** : posé par le failsafe d'ArduPilot (config de référence : `BATT_LOW_VOLT` 14,4 V tenu `BATT_LOW_TIMER` 10 s, `BATT_FS_LOW_ACT` LAND). Le seuil de `/mission` est désactivé : `tension_atterrissage` vaut 0 dans `mission.yaml` (décision du 14/12). Raisons : il ferait doublon, et sans filtrage, un creux de tension en montée suffirait à le déclencher. S'il est remis, `/mission` prend `cell_voltage` seulement s'il donne une tension par élément ; sinon, la tension du pack divisée par `nb_elements_batterie`.
 - **ArUco perdu plus de 3 s** pendant l'approche ou la descente : retour en recherche (position mémorisée).
 
@@ -96,7 +101,7 @@ cd ~/droneload-p4-navigation
 colcon build --symlink-install --packages-select droneload_mission
 source install/setup.bash
 ros2 launch droneload_mission drone.launch.py mission:=1      # ou mission:=2, 3, 4
-# dans un autre terminal, drone posé nez vers les ArUco (mission 4 : sur l'ArUco 0), pilote prêt :
+# dans un autre terminal, drone en place (mission 1 : nez vers l'ArUco 0 ; missions 2 et 4 : posé sur l'ArUco 0), pilote prêt :
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
@@ -143,7 +148,7 @@ ArduPilot à part, comme dans `sitl/README.md` (SITL sans Gazebo, `config/sitl_s
 
 ```bash
 ros2 launch droneload_mission sitl.launch.py mission:=1
-ros2 launch droneload_mission sitl.launch.py mission:=2 cibles:="[1, 1.2, -0.3, 0, 1.8, 0.4]"
+ros2 launch droneload_mission sitl.launch.py mission:=2 cibles:="[1, 0.30, 0.0, 0, 0.0, 0.0]"
 ros2 launch droneload_mission sitl.launch.py mission:=3
 ros2 launch droneload_mission sitl.launch.py mission:=4      # ArUco 0 simulé sous le drone
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
