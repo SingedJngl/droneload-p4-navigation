@@ -1,5 +1,6 @@
 import math
 import random
+import re
 
 import pytest
 
@@ -95,9 +96,10 @@ def test_mission2_sequence_et_pince():
     t_arme = next(t for t, c in sim.commandes if isinstance(c, m.Armer))
     assert pinces[0][1] is False and pinces[0][0] < t_arme      # serrée avant l'armement
     assert [lacher for _, lacher in pinces] == [False, True]    # un seul largage
-    # Precision landing seulement sur l'ArUco 0 : jamais l'ArUco 1 relayé à la Pixhawk.
+    # Precision landing seulement sur l'ArUco 0 : jamais l'ArUco 1 relayé à la Pixhawk. Relais
+    # ouvert à l'entrée de PRECISION_LANDING, coupé à la sortie.
     suivis = [c.ident for _, c in sim.commandes if isinstance(c, m.SuivreCible)]
-    assert suivis == [None, 0]
+    assert suivis == [0, None]
 
 
 def test_mission2_aruco0_retrouve_par_la_memoire():
@@ -856,3 +858,268 @@ def test_reinitialiser_enchaine_deux_missions_2_completes():
     assert sim.machine.largages == 1 and len(sim.largages) == 2
     assert sim.erreur(0) <= 0.20
 
+
+# ==================================================== lot du 22/12 : sécurité
+
+# ------------------- LANDING_TARGET relayé pendant PRECISION_LANDING seulement
+
+class SimulateurRelais(Simulateur):
+    """Vérifie à chaque pas que l'ArUco n'est relayé que pendant PRECISION_LANDING.
+
+    Raison : avec PLND_ENABLED, ArduPilot suit la cible relayée dans tout LAND, y compris celui
+    du pilote, de l'opérateur ou d'un repli (observé en SITL le 22/12)."""
+
+    def dynamique(self, dt):
+        en_pose = self.machine.etat == m.PRECISION_LANDING
+        assert self.id_suivi == (self.machine.etape.ident if en_pose else None), self.machine.etat
+        super().dynamique(dt)
+
+
+def _jusqu_a(sim, etat):
+    while sim.machine.etat != etat:
+        assert sim.t < 100, textes(sim)
+        sim.executer(duree=sim.t + 0.05)
+    return sim
+
+
+@pytest.mark.parametrize("mission, methode", [(1, "A"), (1, "B"), (2, "A"), (3, "A"), (4, "A"),
+                                              (4, "B")])
+def test_relais_seulement_en_precision_landing(mission, methode):
+    # Mission 2 : ArUco en vue dès le décollage. Le test vaut donc avec ou sans recherche.
+    aruco = {2: {1: (0.6, -0.2), 0: (0.2, 0.3)},
+             4: {0: (0.1, 0.0)}}.get(mission, {1: (1.3, -0.3), 0: (1.9, 0.4)})
+    sim = SimulateurRelais(reglages(), m.plan_mission(mission, methode), Scenario(aruco=aruco), 0)
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+    relayes = {c.ident for _, c in sim.commandes if isinstance(c, m.SuivreCible)} - {None}
+    assert relayes == ({0} if mission != 3 and methode == "A" else set())
+
+
+@pytest.mark.parametrize("cause", ["operateur", "batterie"])
+def test_repli_pendant_l_approche_descend_sur_place(cause):
+    """ArUco en vue : le LAND de repli ne doit pas y emmener le drone."""
+    sim = SimulateurRelais(reglages(), m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.APPROCHE)
+    if cause == "operateur":
+        acceptee, _, cmds = sim.machine.forcer_atterrissage(sim.t)
+        assert acceptee
+        for c in cmds:
+            sim.appliquer(c)
+    else:
+        sim.s.batterie_faible_a = sim.t
+    avant = sim.pos
+    assert sim.erreur(0) > 0.5                 # assez loin pour voir un déplacement
+    sim.executer()
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert math.hypot(sim.pos.x - avant.x, sim.pos.y - avant.y) < 0.15     # distance d'arrêt
+
+
+@pytest.mark.parametrize("cas", ["pilote", "liaison", "desarme"])
+def test_toute_sortie_de_precision_landing_coupe_le_relais(cas):
+    sim = SimulateurRelais(reglages(), m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.PRECISION_LANDING)
+    assert sim.id_suivi == 0
+    if cas == "pilote":
+        sim.mode = "LOITER"
+    elif cas == "liaison":
+        sim.s.coupure_liaison_a = sim.t
+    else:
+        sim.arme = False
+    sim.executer(duree=sim.t + 5.0)
+    attendu = {"pilote": m.REPRISE_MANUELLE, "liaison": m.PERTE_LIAISON, "desarme": m.ECHEC}
+    assert sim.machine.etat == attendu[cas], textes(sim)
+    assert sim.id_suivi is None
+
+
+def test_cible_relayee_avant_l_ordre_land():
+    """ArduPilot met 2 s à initialiser son filtre : le centrage est tenu en GUIDED d'ici là."""
+    r = reglages()
+    sim = SimulateurRelais(r, m.plan_mission(1), Scenario(aruco={0: (1.5, 0.2)}), 0).executer()
+    t_relais = next(t for t, c in sim.commandes if isinstance(c, m.SuivreCible))
+    t_land = next(t for t, c in sim.commandes if c == m.ChangerMode("LAND"))
+    assert t_land - t_relais == pytest.approx(r.duree_acquisition, abs=0.1)
+    consignes = [c for t, c in sim.commandes
+                 if t_relais < t < t_land and isinstance(c, m.ConsigneVitesse)]
+    assert len(consignes) >= 0.9 * r.duree_acquisition / 0.05      # une à chaque pas
+    assert all(math.hypot(c.vx, c.vy) <= r.vitesse_xy_max + 1e-9 for c in consignes)
+
+
+def test_cible_perdue_pendant_l_acquisition():
+    """Plus de cible après l'ouverture du relais : arrêt sur place, puis LAND au même délai."""
+    r = reglages()
+    sim = SimulateurRelais(r, m.plan_mission(1), Scenario(aruco={0: (1.5, 0.0)}), 0)
+    _jusqu_a(sim, m.PRECISION_LANDING)
+    t_entree, sim.s.visibles = sim.t, False
+    sim.executer()
+    t_land = next(t for t, c in sim.commandes if c == m.ChangerMode("LAND"))
+    assert t_land - t_entree == pytest.approx(r.duree_acquisition, abs=0.1)
+    dernieres = [c for t, c in sim.commandes if isinstance(c, m.ConsigneVitesse)
+                 and t_entree + r.perte_cible + 0.2 < t < t_land]
+    assert dernieres and all(c.vx == c.vy == 0.0 for c in dernieres)
+    assert sim.machine.etat == m.TERMINEE, textes(sim)
+
+
+# ------------------------- garde : arrêter un drone qui s'éloigne de la cible (log 74)
+
+PANNES = {
+    "rotation fausse de 180": dict(erreur_rotation_deg=180.0),
+    "rotation fausse de 90": dict(erreur_rotation_deg=90.0),
+    "rotation fausse de -90": dict(erreur_rotation_deg=-90.0),
+    "EKF fige": dict(ekf_fige_en=m.APPROCHE),
+    "EKF fige et rotation fausse de 180 (log 74)": dict(ekf_fige_en=m.APPROCHE,
+                                                        erreur_rotation_deg=180.0),
+}
+
+
+def _sim_garde(mission=1, aruco=None, seuil=0.30, graine=0, classe=Simulateur, methode="A", **kw):
+    """Gains de mission.yaml et champ de la caméra orienté comme sur le drone."""
+    r = reglages()
+    r.gain_xy, r.vitesse_xy_max, r.glissement_max = 0.5, 0.20, seuil
+    scenario = Scenario(aruco=aruco or {0: (1.5, 0.0)}, rotation_image_deg=90.0, **kw)
+    return classe(r, m.plan_mission(mission, methode), scenario, graine)
+
+
+def _eloignement_max(sim, duree=100.0):
+    """Exécute la mission. Rend la plus grande distance au point de décollage, ou à celui où la
+    position EKF s'est figée."""
+    loin = 0.0
+    while sim.machine.etat not in m.FINAUX and sim.t < duree:
+        sim.executer(duree=sim.t + 0.05)
+        d = sim.pos - (sim.pos_figee or Vecteur(0.0, 0.0, 0.0))
+        loin = max(loin, math.hypot(d.x, d.y))
+    return loin
+
+
+@pytest.mark.parametrize("avant", [1.0, 1.5, 1.7, 1.9])
+@pytest.mark.parametrize("panne", PANNES)
+def test_garde_pose_sur_place_un_drone_qui_s_eloigne(panne, avant):
+    sim = _sim_garde(aruco={0: (avant, 0.0)}, **PANNES[panne])
+    loin = _eloignement_max(sim)
+    assert sim.machine.etat == m.TERMINEE and not sim.machine.reussie, textes(sim)
+    assert "semble se déplacer" in sim.machine.raison or "position EKF" in sim.machine.raison
+    assert loin < 2.5, textes(sim)
+
+
+def test_garde_borne_le_balayage_si_l_ekf_est_fige():
+    """Position figée : l'avance sur la ligne de balayage ne grandit jamais, le drone accélère."""
+    sans = _sim_garde(seuil=0.0, visibles=False, ekf_fige_en=m.RECHERCHE)
+    avec = _sim_garde(seuil=0.30, visibles=False, ekf_fige_en=m.RECHERCHE)
+    assert _eloignement_max(sans) > 10.0
+    assert _eloignement_max(avec) < 2.5
+    assert "position EKF" in avec.machine.raison
+
+
+def test_garde_arrete_une_vitesse_ekf_superieure_a_la_consigne():
+    """Flux perdu en plein balayage : l'EKF ne se fige pas, sa vitesse s'emballe (SITL, 22/12).
+    La position suit donc « assez » la consigne, et aucun ArUco n'est en vue."""
+    class Emballee(Simulateur):
+        def observation(self):
+            o = super().observation()
+            if self.machine.etat == m.RECHERCHE and self.t - self.machine.t_etat > 3.0:
+                o.vitesse = Vecteur(0.65, 0.0, 0.0)
+            return o
+    sim = _sim_garde(classe=Emballee, visibles=False)
+    _eloignement_max(sim)
+    assert sim.machine.raison.startswith("posé sur place (vitesse EKF de 0.65 m/s"), textes(sim)
+
+
+def test_garde_descend_a_plat_jusqu_au_sol_puis_desarme():
+    """Pas de LAND : ArduPilot y garde l'inclinaison en cours, et un EKF aveugle ne freine pas."""
+    sim = _sim_garde(**PANNES["EKF fige"])
+    _eloignement_max(sim)
+    t0 = next(t for t, c in sim.commandes if isinstance(c, m.DescenteAPlat))
+    apres = [(t, c) for t, c in sim.commandes if t >= t0 and not isinstance(c, m.Journal)]
+    assert {type(c) for _, c in apres} == {m.DescenteAPlat, m.Desarmer}
+    assert all(c.lacet == pytest.approx(0.6, abs=0.01) for _, c in apres
+               if isinstance(c, m.DescenteAPlat))                  # cap du scénario, tenu
+    assert max(b[0] - a[0] for a, b in zip(apres, apres[1:])) < 0.2      # GUID_TIMEOUT : 3 s
+    assert sim.t - t0 < 7.0 and sim.pos.z == 0.0 and not sim.arme
+
+
+def test_garde_passe_en_land_si_la_descente_a_plat_n_a_pas_lieu():
+    """Consigne d'assiette ignorée (plugin MAVROS absent) : LAND, plutôt que rester en l'air."""
+    class Sourde(Simulateur):
+        def appliquer(self, c):
+            if not isinstance(c, m.DescenteAPlat):
+                super().appliquer(c)
+    sim = _sim_garde(classe=Sourde, **PANNES["rotation fausse de 180"])
+    _eloignement_max(sim)
+    assert (sim.machine.etat, sim.mode) == (m.TERMINEE, "LAND"), textes(sim)
+
+
+@pytest.mark.parametrize("mode, etat", [("LOITER", m.REPRISE_MANUELLE), ("LAND", m.ATTERRISSAGE)])
+def test_garde_rend_la_main_au_pilote_pendant_la_descente_a_plat(mode, etat):
+    sim = _sim_garde(**PANNES["EKF fige"])
+    while sim.machine.etat != m.ATTERRISSAGE:
+        sim.executer(duree=sim.t + 0.05)
+    sim.executer(duree=sim.t + 0.5)
+    sim.mode, n = mode, len(sim.commandes)
+    sim.executer(duree=sim.t + 0.5)
+    assert sim.machine.etat == etat
+    assert all(isinstance(c, m.Journal) for _, c in sim.commandes[n:])
+
+
+@pytest.mark.parametrize("mission, methode", [(1, "A"), (1, "B"), (2, "A"), (2, "B"), (3, "A"),
+                                              (4, "A"), (4, "B")])
+def test_garde_muette_en_vol_sain(mission, methode):
+    rng = random.Random(3)
+    for graine in range(6):
+        aruco = dict(enumerate(aruco_aleatoire(rng, 2)))
+        if mission == 2:                 # en vue dès le décollage : vaut avec ou sans recherche
+            aruco = {i: (rng.uniform(0.3, 1.4), rng.uniform(-0.4, 0.4)) for i in (0, 1)}
+        if mission == 4:
+            aruco = {0: (rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3))}
+        sim = _sim_garde(mission, aruco, graine=graine, methode=methode)
+        sim.executer()
+        assert sim.machine.etat == m.TERMINEE and sim.machine.reussie, textes(sim)
+
+
+def test_garde_muette_pendant_un_balayage_complet():
+    """Aller et retour sur la ligne, ArUco absent : le demi-tour ne doit pas la déclencher."""
+    sim = _sim_garde(visibles=False).executer()
+    assert "non trouvé" in sim.machine.raison, textes(sim)
+
+
+def test_garde_muette_si_la_vitesse_ekf_manque():
+    """Vitesse périmée, donc absente : ce n'est pas une survitesse."""
+    class SansVitesse(Simulateur):
+        def observation(self):
+            o = super().observation()
+            if self.machine.etat == m.RECHERCHE:
+                o.vitesse = None
+            return o
+    sim = _sim_garde(classe=SansVitesse).executer()
+    assert sim.machine.reussie, textes(sim)
+
+
+def test_garde_tolere_des_images_aberrantes():
+    """Deux fausses détections de suite, à 1 m, ne valent pas un glissement."""
+    class Aberrante(Simulateur):
+        n = 0
+
+        def vues(self):
+            v = super().vues()
+            if self.machine.etat == m.APPROCHE and 0 in v:
+                self.n += 1
+                if self.n % 20 in (0, 1):
+                    v[0] = Vecteur(v[0].x, v[0].y + 1.0, v[0].z)
+            return v
+    sim = _sim_garde(classe=Aberrante)
+    sim.executer()
+    assert sim.n > 40 and sim.machine.reussie, textes(sim)
+
+
+def test_garde_inactive_par_defaut_mais_journalisee():
+    """Le seuil se choisit d'après les vols : chaque approche donne son glissement et son suivi."""
+    assert m.Reglages().glissement_max == 0.0
+    sim = _sim_garde(2, {1: (1.2, 0.0), 0: (1.8, 0.3)}, seuil=0.0).executer()
+    lignes = [t for t in textes(sim) if "glissement maximal" in t]
+    assert [t.split(" :")[0] for t in lignes] == ["ArUco 1", "ArUco 0"]
+    assert all("garde inactive" in t for t in lignes)
+    assert re.search(r"position EKF suivie à ([7-9]|10)\d % au moins, vitesse EKF 0\.[23]\d m/s "
+                     "au plus", lignes[1]), lignes
+
+    sim = _sim_garde(seuil=0.0, **PANNES["EKF fige et rotation fausse de 180 (log 74)"])
+    _eloignement_max(sim, duree=20.0)
+    assert m.ATTERRISSAGE not in transitions(sim)
+    assert sum("position EKF ne suit" in t for t in textes(sim)) == 1          # dit une seule fois

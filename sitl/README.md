@@ -29,7 +29,7 @@ ros2 launch droneload_mission sitl.launch.py mission:=1   # ou mission:=2
 ros2 service call /mission/demarrer std_srvs/srv/Trigger
 ```
 
-Le terminal 3 n'a jamais été lancé sous ROS 2 (voir `src/droneload_mission/README.md`).
+Le launch du terminal 3 a été essayé le 22/12 sous ROS 2 Jazzy et MAVROS 2.16.0, relié directement au SITL (`fcu_url:=tcp://127.0.0.1:5760`), sans `sim_vehicle.py` ni MAVProxy. Missions 1 et 2 au bout (voir `src/droneload_mission/README.md`).
 
 ### Banc sans ROS
 

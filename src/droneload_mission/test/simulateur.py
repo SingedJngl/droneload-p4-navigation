@@ -34,6 +34,9 @@ class Scenario:
     tension: float = 3.9
     batterie_faible_a: float = None
     position_camera: Vecteur = Vecteur(0.10, 0.0, -0.07)
+    rotation_image_deg: float = 0.0      # montage réel de la caméra : 90 sur le drone
+    erreur_rotation_deg: float = 0.0     # erreur du réglage rotation_image_deg de /vision
+    ekf_fige_en: str = None              # position EKF figée, vitesse nulle, dès cet état (log 74)
 
 
 class Simulateur:
@@ -52,6 +55,9 @@ class Simulateur:
         self.id_suivi = None
         self.pince_serree = False
         self.largages = []                # position (x, y) au moment du largage
+        self.pos_figee = None
+        self.incline = Vecteur(0.0, 0.0, 0.0)     # EKF figé : déplacement demandé et jamais vu
+        self.t_a_plat = -1e9
         c, s = math.cos(scenario.lacet), math.sin(scenario.lacet)
         self.aruco = {i: Vecteur(a * c + d * s, a * s - d * c, 0.0)
                       for i, (a, d) in scenario.aruco.items()}
@@ -62,6 +68,16 @@ class Simulateur:
         avant = self.vel.x * c + self.vel.y * s
         gauche = -self.vel.x * s + self.vel.y * c
         return quat_lacet(self.s.lacet, tangage=0.2 * avant, roulis=-0.2 * gauche)
+
+    def position_ekf(self):
+        """Position annoncée par la Pixhawk."""
+        if self.machine.etat == self.s.ekf_fige_en and self.pos_figee is None:
+            self.pos_figee = self.pos
+        if not self.origine:
+            return None
+        if self.pos_figee is not None:
+            return Vecteur(self.pos_figee.x, self.pos_figee.y, self.pos.z)
+        return self.pos
 
     def observation(self):
         connecte = not (self.s.coupure_liaison_a is not None and self.t >= self.s.coupure_liaison_a)
@@ -75,7 +91,8 @@ class Simulateur:
         hauteur = self.pos.z if self.pos.z > 0.05 else 0.02
         return m.Observation(
             t=self.t, connecte=connecte, arme=self.arme, mode=self.mode,
-            position=self.pos if self.origine else None, vitesse=self.vel,
+            position=self.position_ekf(),
+            vitesse=self.vel if self.pos_figee is None else Vecteur(0.0, 0.0, self.vel.z),
             attitude=self.attitude(), hauteur_telemetre=hauteur, tension_element=tension,
             origine_recue=self.origine, demarrage=True, mesures=mesures)
 
@@ -103,6 +120,9 @@ class Simulateur:
         elif isinstance(c, m.ConsigneVitesse):
             self.consigne_vit, self.consigne_pos = Vecteur(c.vx, c.vy, c.vz), None
             self.t_consigne_vit = self.t
+        elif isinstance(c, m.DescenteAPlat):
+            self.consigne_vit = self.consigne_pos = None
+            self.t_a_plat = self.t
         elif isinstance(c, m.Pince):
             if c.lacher:
                 self.largages.append((self.pos.x, self.pos.y, self.pos.z))
@@ -118,11 +138,20 @@ class Simulateur:
         resultat = {}
         for i, cible in self.aruco.items():
             v = mesure_simulee(cible, self.pos, self.attitude(), self.s.position_camera)
-            if v is None or not dans_le_champ(v - self.s.position_camera, 51, 33.5):
+            if v is None or not dans_le_champ(v - self.s.position_camera, 51, 33.5,
+                                              self.s.rotation_image_deg):
                 continue
+            v = self._rayon_mal_tourne(v)
             resultat[i] = Vecteur(v.x + random.gauss(0, self.s.bruit),
                                   v.y + random.gauss(0, self.s.bruit), v.z)
         return resultat
+
+    def _rayon_mal_tourne(self, v):
+        """Ce que publierait /vision avec `erreur_rotation_deg` en trop dans rotation_image_deg."""
+        a, camera = math.radians(self.s.erreur_rotation_deg), self.s.position_camera
+        r = v - camera
+        return camera + Vecteur(r.x * math.cos(a) + r.y * math.sin(a),
+                                r.y * math.cos(a) - r.x * math.sin(a), r.z)
 
     def dynamique(self, dt):
         if not self.arme:
@@ -150,11 +179,21 @@ class Simulateur:
         else:                                 # mode du pilote : on s'arrête
             voulu = Vecteur(0, 0, 0)
         a = min(1.0, dt / 0.3)                # premier ordre, constante de temps 0,3 s
-        self.vel = self.vel + (voulu - self.vel) * a
+        v = self.vel + (voulu - self.vel) * a
+        if self.mode == "GUIDED" and self.t - self.t_a_plat < 3.0:
+            v = Vecteur(self.vel.x, self.vel.y, self.vel.z + (-0.5 - self.vel.z) * a)
+        elif self.pos_figee is not None and self.mode in ("GUIDED", "LAND"):
+            # L'EKF voit une vitesse nulle : l'intégrateur d'ArduPilot incline de plus en plus le
+            # drone, et LAND garde l'inclinaison. 0,5 m/s² par mètre demandé et non vu : calé sur
+            # un vol SITL au flux nul (1,3 m/s après 4 s de consigne à 0,3 m/s, 22/12).
+            self.incline = self.incline + Vecteur(voulu.x, voulu.y, 0.0) * dt
+            v = Vecteur(self.vel.x + 0.5 * self.incline.x * dt,
+                        self.vel.y + 0.5 * self.incline.y * dt, v.z)
+        self.vel = v
         self.pos = self.pos + self.vel * dt
         if self.pos.z <= 0.0:
             self.pos = Vecteur(self.pos.x, self.pos.y, 0.0)
-            if self.mode == "LAND" or self.vel.z < 0:
+            if self.mode == "LAND":          # en GUIDED, ArduPilot attend l'ordre de désarmer
                 self.arme = False
 
     def executer(self, duree=300.0, dt=0.05):
@@ -163,9 +202,8 @@ class Simulateur:
                 self.mode = "LOITER"
             for i, v in self.vues().items():
                 # Attitude et position à la capture, comme mission_node (_attitude_a, _position_a).
-                position = self.pos if self.origine else None
                 self.mesures.append((self.t + self.s.latence, i,
-                                     m.Mesure(v, self.t, self.attitude(), position)))
+                                     m.Mesure(v, self.t, self.attitude(), self.position_ekf())))
             self.mesures = self.mesures[-40:]
             for c in self.machine.pas(self.observation()):
                 self.appliquer(c)

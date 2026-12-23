@@ -21,9 +21,9 @@ Raison : après les échecs en vol des missions complètes, on sépare les diffi
 
 **Mission 4.** Poser le drone **sur** l'ArUco 0, centré. Après le décollage, la mission passe directement en `APPROCHE` (pas de `RECHERCHE`). Elle centre le drone sur l'ArUco 0 à 1,5 m et attend que l'écart reste sous 20 cm et la vitesse sous 0,2 m/s pendant `duree_stationnaire` (5 s). Puis posé : precision landing (méthode A) ou descente en GUIDED (`methode_pose:=B`).
 - ArUco pas vu 3 s après le décollage, perdu plus de 3 s, ou centrage non tenu en `delai_centrage` (30 s) : LAND sur place. Raison : sans recherche, le drone ne doit pas partir en translation.
-- Méthode A : si la cible est perdue en LAND, c'est la Pixhawk qui décide, selon `PLND_STRICT`. Avec `PLND_STRICT 1` (config du drone), elle remonte pour chercher la cible. `methode_pose:=B` évite ce comportement : la mission garde la main jusqu'à 0,40 m.
+- Méthode A : si la cible est perdue en LAND, c'est la Pixhawk qui décide, selon `PLND_STRICT`. Avec `PLND_STRICT 1` (config du drone), elle remonte pour chercher la cible si elle est encore au-dessus de 0,75 m 4 s après la dernière détection. Depuis 1,5 m, cela n'est pas arrivé en SITL (22/12). `methode_pose:=B` évite ce comportement : la mission garde la main jusqu'à 0,40 m.
 
-**Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas à la fin de la mission 3, et en mission 4 si l'ArUco n'est pas vu. Observé en SITL.
+**Pause de 7 s en LAND, normale.** Avec `PLND_ENABLED 1` et `PLND_STRICT 1` (config du drone), ArduPilot s'arrête 7 s en l'air quand il passe en LAND sans voir de cible, puis descend à la verticale (`PrecLand: Failsafe Measures`, code du tag 4.7.2, `AC_PrecLand_StateMachine.cpp`). C'est le cas de tout LAND hors posé de précision : fin de la mission 3, repli, `/mission/atterrir`, LAND du pilote. Raison : depuis le 22/12, la Pixhawk ne reçoit de cible que pendant `PRECISION_LANDING`. Observé en SITL.
 
 **Testé le 11/12, hors ROS et en SITL sans GPS** (ArduCopter 4.7.2, `config/sitl_sans_gps.parm`, `sitl/banc_sitl.py`). Pas sous ROS 2, jamais en vol. Ces essais précèdent les corrections du 14/12 (liaison, annulation, fraîcheur des mesures, balayage) : à refaire.
 
@@ -38,7 +38,7 @@ Raison : après les échecs en vol des missions complètes, on sépare les diffi
 
 Réglages dans `config/mission.yaml` : `hauteur_vol` (1,5 m), `duree_stationnaire`, `delai_centrage`. Toutes les sécurités des missions 1 et 2 restent actives (liste plus bas).
 
-## Niveau de preuve au 09/12/2026
+## Niveau de preuve au 22/12/2026
 
 | Élément | Niveau |
 |---|---|
@@ -46,10 +46,13 @@ Réglages dans `config/mission.yaml` : `hauteur_vol` (1,5 m), `duree_stationnair
 | Détection ArUco sur images synthétiques, au cm près | testé hors ROS |
 | Machine à états des deux missions, cas dégradés | testé hors ROS, puis testé en SITL par `sitl/banc_sitl.py` (pymavlink, sans ROS) |
 | Largage par MAV_CMD_DO_GRIPPER sur SERVO5 | testé en SITL (pince simulée) |
-| Nœuds `/vision`, `/mission`, `/vision` simulée, launch files | **écrits, jamais lancés sous ROS 2** |
+| `/mission`, `/vision` simulée, `sitl.launch.py`, avec MAVROS 2.16.0 | testés en SITL sous ROS 2 Jazzy (22/12), missions 1 et 2 |
+| `/vision` avec la caméra du Pi, `drone.launch.py` | lancés sur le Pi (11/12) ; premier vol GUIDED avec dérive (log 74) |
+| Corrections du 22/12 : relais LANDING_TARGET, `/vision` exigée, garde contre l'éloignement | testées hors ROS, en SITL et sous ROS 2 en SITL, **jamais en vol** |
+| Caméra figée, image en erreur | testé hors ROS avec une fausse Picamera2, **pas sur le Pi** |
 | Tout le reste | jamais testé en vol |
 
-Le banc SITL fait tourner la même machine à états que le nœud `/mission`, contre le vrai code d'ArduPilot 4.7.2. Il ne teste pas la couche MAVROS : noms de topics, QoS, plugin `landing_target`, service `cmd/command`. C'est le premier essai à faire avec ROS. Résultats : `logs/2026-12-09-campagne-sitl-missions.md`.
+Le banc SITL fait tourner la même machine à états que le nœud `/mission`, contre le vrai code d'ArduPilot 4.7.2. Résultats : `logs/2026-12-09-campagne-sitl-missions.md`. Il ne teste pas la couche MAVROS : noms de topics, QoS, plugin `landing_target`, service `cmd/command`. Elle a été essayée le 22/12 avec `sitl.launch.py`, sous ROS 2 Jazzy et MAVROS 2.16.0 de RoboStack, pas avec les paquets apt du Pi.
 
 ## Comment le drone trouve les ArUco
 
@@ -77,20 +80,50 @@ Le servo est sur **MAIN 5** : `config/drone/largueur.parm` (SERVO5_FUNCTION = 28
 
 ## Posé
 
-**Méthode A, precision landing (par défaut).** Une fois au-dessus de l'ArUco 0, la mission passe en LAND. `/mission` relaie à la Pixhawk les mesures de l'ArUco 0 seulement, en LANDING_TARGET. ArduPilot centre et pose.
-- Raisons : ArduPilot corrige l'attitude et la latence (`PLND_LAG`), filtre le bruit et gère la cible perdue. Aucun gain à régler côté Pi.
+**Méthode A, precision landing (par défaut).** Une fois au-dessus de l'ArUco 0 (`PRECISION_LANDING`), `/mission` relaie à la Pixhawk les mesures de l'ArUco 0 seulement, en LANDING_TARGET. Elle tient le centrage en GUIDED pendant `duree_acquisition` (2,5 s), puis passe en LAND. ArduPilot centre et pose.
+- Raison des 2,5 s : ArduPilot met 2 s à initialiser son filtre après la première cible. Sans cette attente, il s'arrête en l'air (`PLND_STRICT 1`) ou descend sans corriger jusqu'à 0,65 m (`PLND_STRICT 0`). Observé en SITL.
+- Le relais est coupé dès la sortie de `PRECISION_LANDING`. Raison : avec `PLND_ENABLED 1`, ArduPilot suit la cible dans tout LAND. Avant le 22/12, le relais restait ouvert : un LAND du pilote, de l'opérateur ou d'un repli partait vers l'ArUco (1,2 à 1,5 m en SITL), ou montait à 3 m si l'ArUco n'était plus vu.
+- Raisons de la méthode : ArduPilot corrige l'attitude et la latence (`PLND_LAG`), filtre le bruit et gère la cible perdue. Aucun gain à régler côté Pi.
 - Prérequis : `config/drone/precland.parm`, plugin `landing_target` de MAVROS (`mavros_extras`) avec `listen_lt: true` (fait par `config/mavros.yaml`).
 
 **Méthode B, descente en GUIDED (repli).** `methode_pose:=B`. Descente centrée, puis LAND sous 0,40 m. Sert si A ne marche pas sur le drone.
 
 ## Surveillances, dans tous les états de vol
 
-- **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien. C'est la reprise par l'inter de mode.
+- **Mode changé par le pilote** : `REPRISE_MANUELLE`, la mission n'envoie plus rien, LANDING_TARGET compris. C'est la reprise par l'inter de mode. Son LAND descend donc sur place, sauf dans un cas, avec `PLND_STRICT 1` : le pilote a repris la main **pendant le posé de précision**, reste plus de 4 s au-dessus de 0,75 m, puis passe en LAND. ArduPilot garde la cible en mémoire 180 s : il remonte de 1,5 m au-dessus d'elle (2,76 m en SITL), attend 7 s, puis descend. Deux parades vérifiées en SITL : `PLND_STRICT 0` (proposé dans `config/drone/vol_interieur_guided.parm`), ou passer en LAND le manche droit légèrement poussé, ce qui annule le precision landing (`LAND_REPOSITION 1`).
 - **Dernier `/mavros/state` reçu il y a plus de 2,5 s** (ou Pixhawk déconnectée selon MAVROS) : `PERTE_LIAISON`, la mission n'envoie plus rien. Le seuil part de l'âge réel de l'état. Raisons : MAVROS ne publie cet état qu'au HEARTBEAT, à 1 Hz, et 2,5 s tolèrent un HEARTBEAT manqué ; la mission abandonne avant qu'ArduPilot n'arrête la dernière consigne de vitesse (`GUID_TIMEOUT`, 3 s). Le pilote reprend.
 - **Désarmé en vol** : `ECHEC`.
 - **Mission de plus de 240 s**, **ArUco non trouvé**, ou **ArUco perdu plus de 3 s en mission 2 ou 4** (sans recherche) : atterrissage sur place, sans larguer.
 - **Batterie faible** : posé par le failsafe d'ArduPilot (config de référence : `BATT_LOW_VOLT` 14,4 V tenu `BATT_LOW_TIMER` 10 s, `BATT_FS_LOW_ACT` LAND). Le seuil de `/mission` est désactivé : `tension_atterrissage` vaut 0 dans `mission.yaml` (décision du 14/12). Raisons : il ferait doublon, et sans filtrage, un creux de tension en montée suffirait à le déclencher. S'il est remis, `/mission` prend `cell_voltage` seulement s'il donne une tension par élément ; sinon, la tension du pack divisée par `nb_elements_batterie`.
 - **ArUco perdu plus de 3 s** pendant l'approche ou la descente : retour en recherche (position mémorisée).
+- **Drone qui s'éloigne de la cible** : garde écrite le 22/12, **inactive par défaut** (section suivante).
+
+## Garde contre l'éloignement (`glissement_max`, inactive)
+
+Elle vise le vol du log 74 : rotation de la caméra fausse, position EKF figée, et rien n'arrêtait le drone. `glissement_max` l'active (m, 0 = inactive, valeur par défaut). Elle surveille trois choses :
+- **L'ArUco semble se déplacer** de plus de `glissement_max` pendant l'approche ou la descente. Il est posé au sol : la rotation de la caméra, le cap ou la position EKF est faux.
+- **La position EKF suit moins de 60 % du déplacement demandé**, jugé sur 4 s et à partir de 0,3 m : l'EKF ne voit pas le mouvement.
+- **La vitesse EKF dépasse deux fois la plus grande vitesse commandée** : le flux perdu en plein mouvement emballe l'EKF au lieu de le figer.
+
+**Réaction : descente à plat jusqu'au sol**, puis désarmement sans forçage. La mission reste en GUIDED et demande une assiette nulle, à `WP_SPD_DN` (0,5 m/s sur le drone), par `/mavros/setpoint_raw/attitude`. Raison : LAND garde l'inclinaison en cours. Avec un EKF aveugle, il laisse filer le drone, puis ne reconnaît pas le sol et garde les moteurs armés. Si le drone n'est pas au sol en 10 s, la mission passe en LAND.
+
+Essais SITL du 22/12, `glissement_max` à 0,30 m, dans l'espace libre du simulateur. Distance vraie parcourue à partir de la panne (le flux nul s'obtient en vol avec `FLOW_FXSCALER` et `FLOW_FYSCALER` à −1000, la qualité restant bonne) :
+
+| Panne | Sans garde | Avec garde |
+|---|---|---|
+| Rotation fausse de 180° ou 90°, EKF bon | erre jusqu'à 4,2 m, pendant 240 s | posé à moins de 1 m du départ |
+| Flux nul dès le début de l'approche | 369 m | 1,5 à 2,7 m |
+| Flux nul dès le début de la recherche | 180 m | 2,9 m |
+| Flux nul en plein balayage (0,3 m/s), 6 essais | 174 m | 4,1 à 6,6 m |
+| Flux nul pendant la descente de largage | 107 m | 1,8 et 1,9 m |
+
+Limites :
+- **Le pilote reste la première sécurité.** La garde met 2 à 5 s à voir une perte du flux. Le drone parcourt alors 1,5 à 6,6 m : elle limite l'écart, elle ne garantit pas de rester dans la volière. Reprendre la main dès que le drone part.
+- Mission 3 : aucun déplacement n'est demandé, un EKF figé y est donc invisible.
+- L'ArUco doit être fixe. La garde ne convient pas à un ArUco porté par le robot PULL-E en mouvement.
+- Pendant le LAND du posé de précision, ArduPilot pilote seul : la garde ne surveille plus.
+
+Avant de l'activer : à la fin de chaque approche, garde active ou non, `/mission` journalise le glissement maximal, la part suivie minimale et la vitesse EKF maximale. Relever ces valeurs sur quelques vols sains. En SITL, sur 18 vols sains, dont 2 sous ROS 2 : 0,11 m, 90 % et 0,41 m/s au pire, aucun déclenchement. Les seuils sont 0,30 m, 60 % et 0,60 m/s. Le plus serré est le suivi : un drone qui répond 0,3 s plus tard qu'en SITL descend à 63 %. Si le vol réel est proche du SITL, ajouter `glissement_max: 0.30` à la section `mission` de `config/mission.yaml` (**proposé**, non essayé en vol).
 
 ## Sur le Pi 5
 
@@ -109,9 +142,15 @@ Argument obligatoire avec la caméra du Pi : `fichier_calibration:=/chemin/calib
 
 Arguments utiles : `methode_pose:=B`, `gcs_url:=udp://@IP_DU_PC:14550` (Mission Planner en Wi-Fi), `source:=v4l2`.
 
-`/mission/demarrer` répond `success: false`, sans rien retenir, si MAVROS n'est pas connecté à la Pixhawk ou si la mission est déjà lancée ou finie. Raison : un démarrage retenu sans liaison partirait au retour de la liaison, sans nouvelle demande. Le service ne regarde pas `/vision` : la mission 3 démarre sans elle.
+`/mission/demarrer` répond `success: false`, sans rien retenir, dans trois cas :
+- MAVROS n'est pas connecté à la Pixhawk. Raison : un démarrage retenu sans liaison partirait au retour de la liaison, sans nouvelle demande ;
+- `/vision` ne tourne pas, pour les missions 1, 2 et 4 (contrat v5) : rien sur `/vision/etat` depuis 1 s, ou un texte « ERREUR ». Raison : le drone décollerait pour chercher l'ArUco à l'aveugle. La réponse donne la cause. Si `/vision` s'arrête après la demande, `/mission` n'arme pas et finit en `ECHEC` au bout de `delai_armement` (30 s). La mission 3 n'utilise pas la vision et démarre sans elle ;
+- la mission est déjà lancée ou finie.
 
-Pannes de la vision (contrat v4, `docs/interface-vision-mission.md`) : si la caméra ne s'ouvre pas ou cesse de répondre, `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux.
+Pannes de la vision (contrat v5, `docs/interface-vision-mission.md`) :
+- la caméra ne s'ouvre pas, ou ne rend plus d'image pendant 2 s (10 s au démarrage) : `/vision` publie « ERREUR caméra : … » sur `/vision/etat`, puis s'arrête. Raison du délai : Picamera2 attend une image sans limite de temps, une caméra figée restait donc silencieuse ;
+- une image dont le traitement échoue : journalisée puis sautée. 15 de suite : « ERREUR traitement : … », puis arrêt ;
+- le reste du lancement continue : en vol, couper aussi `/mission` et MAVROS serait plus dangereux. Rien ne relance `/vision`, il faut relancer le launch.
 
 Suivi pendant le vol : `/mission/etat` et `/vision/etat`. `/mission/etat` n'est publié qu'aux changements d'état, en TRANSIENT_LOCAL. Raison : un abonné qui arrive après coup reçoit quand même les derniers états. Avec `ros2 topic echo`, ajouter `--qos-durability transient_local --qos-reliability reliable`.
 
@@ -173,3 +212,5 @@ cd src/droneload_mission && python3 -m pytest -q test/
 7. `PLND_LAG` : la latence de la vision, lue dans les logs de `/vision` (médiane de détection, toutes les 5 s).
 8. Largueur : `GRIP_GRAB` et `GRIP_RELEASE` mesurés, `GRIP_NEUTRAL` = `GRIP_GRAB`, puis test au sol hélices retirées : `ros2 service call /mavros/cmd/command mavros_msgs/srv/CommandLong "{command: 211, param1: 1, param2: 0}"` doit ouvrir la pince.
 9. Place libre : 2,5 m devant le drone, au moins 1 m sur les côtés, 2 m sous plafond.
+10. `PLND_STRICT` réellement chargé : `ros2 param get /mavros/param PLND_STRICT`. « Parameter not set » : MAVROS n'a pas fini de lire les paramètres, réessayer. La config de référence dit 1, `config/drone/vol_interieur_guided.parm` propose 0. Avec 1, tout LAND sans cible attend 7 s en l'air, et un LAND du pilote peut remonter (section « Surveillances »).
+11. Avant d'activer la garde : `ros2 param get /mavros/param GUID_OPTIONS` doit rendre 0, comme dans la config de référence. Raison : la descente à plat envoie une poussée nulle, lue comme une vitesse de descente. Avec le bit 3 (`ThrustAsThrust`), elle **couperait les gaz en l'air**.
